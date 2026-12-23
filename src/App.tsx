@@ -735,8 +735,28 @@ export default function App() {
         }
       },
       undefined,
-      () => {
-        // Non-fatal offline/network listener errors are logged inside licenseService
+      (error) => {
+        // A trial-only device must fail closed if its live admin block status
+        // can no longer be verified. A valid paid license remains independent.
+        const hasValidLicense = isLicenseCurrentlyValid(
+          activeLicenseRef.current,
+          Date.now()
+        );
+        if (!hasValidLicense) {
+          const currentTrial = getCachedTrial();
+          if (currentTrial && currentTrial.machineId === trialMachineId) {
+            const blockedTrial = { ...currentTrial, blocked: true };
+            saveCachedTrial(blockedTrial);
+            setTrialState(blockedTrial);
+          }
+          abortActiveOutputs();
+          const message =
+            'Không thể xác minh trạng thái dùng thử với máy chủ. Phần mềm đã tạm khóa chức năng xuất ảnh. Vui lòng kiểm tra Internet hoặc liên hệ Admin.';
+          setLicenseError(message);
+          setLicenseModalOpen(true);
+          notify(message, 'warn');
+        }
+        console.error('[Trial realtime] Subscription stopped:', error);
       }
     );
   }, [trialMachineId, abortActiveOutputs, notify]);
