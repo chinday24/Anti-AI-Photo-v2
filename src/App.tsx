@@ -137,6 +137,7 @@ import {
 const STORAGE_PRESETS_KEY = 'anban_custom_presets_v1';
 const STORAGE_ALBUM_KEY = 'anban_album_meta_v1';
 const STORAGE_DRIVE_ORG_KEY = 'anban_drive_org_v1';
+const STORAGE_DRIVE_FOLDERS_KEY = 'antiai_drive_folder_by_account_v1';
 const STORAGE_PROTECTION_KEY = 'antiai_protection_v1';
 const STORAGE_WATERMARK_KEY = 'antiai_watermark_v1';
 const STORAGE_EXPORT_PREFS_KEY = 'antiai_export_prefs_v1';
@@ -330,6 +331,39 @@ async function collectDroppedFiles(
 export default function App() {
   // Google Auth / direct GIS Drive session state (optional on startup — required only for Google Drive upload)
   const [user, setUser] = useState<DriveUserProfile | null>(null);
+
+  // Each Google account keeps its own destination folder, so one person's
+  // uploads never go into the folder another person picked on the same PC.
+  const [foldersByAccount, setFoldersByAccount] = useState<
+    Record<string, DriveTargetFolder>
+  >(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_DRIVE_FOLDERS_KEY);
+      return saved ? (JSON.parse(saved) as Record<string, DriveTargetFolder>) : {};
+    } catch {
+      return {};
+    }
+  });
+  const folderFor = (email?: string | null): DriveTargetFolder | null =>
+    (email && foldersByAccount[email.toLowerCase()]) || null;
+  const targetDriveFolder = folderFor(user?.email);
+  const setTargetDriveFolder = (
+    folder: DriveTargetFolder | null,
+    email: string | null | undefined = user?.email
+  ) => {
+    if (!email) return;
+    setFoldersByAccount((prev) => {
+      const next = { ...prev };
+      if (folder) next[email.toLowerCase()] = folder;
+      else delete next[email.toLowerCase()];
+      try {
+        localStorage.setItem(STORAGE_DRIVE_FOLDERS_KEY, JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
   const [driveConnected, setDriveConnected] = useState(false);
   const [driveReconnecting, setDriveReconnecting] = useState(false);
   const [isSigningIn, setIsSigningIn] = useState(false);
@@ -413,34 +447,6 @@ export default function App() {
     }
     return 4;
   });
-  const [targetDriveFolder, setTargetDriveFolder] =
-    useState<DriveTargetFolder | null>(() => {
-      try {
-        const saved = localStorage.getItem(STORAGE_DRIVE_ORG_KEY);
-        if (saved) {
-          const parsed = JSON.parse(saved) as {
-            targetFolder?: DriveTargetFolder | null;
-          };
-          if (
-            parsed.targetFolder &&
-            typeof parsed.targetFolder.id === 'string' &&
-            typeof parsed.targetFolder.name === 'string' &&
-            parsed.targetFolder.id.trim()
-          ) {
-            return {
-              id: parsed.targetFolder.id,
-              name: parsed.targetFolder.name,
-              webViewLink:
-                parsed.targetFolder.webViewLink ||
-                `https://drive.google.com/drive/folders/${parsed.targetFolder.id}`,
-            };
-          }
-        }
-      } catch {
-        // ignore
-      }
-      return null;
-    });
   const [folderLinkInput, setFolderLinkInput] = useState('');
   const [folderLinkBusy, setFolderLinkBusy] = useState(false);
   const [folderLinkError, setFolderLinkError] = useState<string | null>(null);
@@ -1001,13 +1007,12 @@ export default function App() {
           rootName: driveRootName,
           groupByMonth,
           concurrency: uploadConcurrency,
-          targetFolder: targetDriveFolder,
         })
       );
     } catch {
       // ignore
     }
-  }, [driveRootName, groupByMonth, uploadConcurrency, targetDriveFolder]);
+  }, [driveRootName, groupByMonth, uploadConcurrency]);
 
   useEffect(() => {
     try {
@@ -1579,7 +1584,8 @@ export default function App() {
 
     setFolderLinkBusy(true);
     try {
-      let token = await ensureDriveAccessToken(user?.email);
+      let accountEmail = user?.email ?? null;
+      let token = await ensureDriveAccessToken(accountEmail);
       if (!token) {
         const loginResult = await handleLogin({
           forceAccountPicker: !user?.email,
@@ -1588,9 +1594,10 @@ export default function App() {
         });
         if (!loginResult) return;
         token = loginResult.accessToken;
+        accountEmail = loginResult.user.email ?? accountEmail;
       }
       const verified = await verifyDriveFolderById(token, parsedId);
-      setTargetDriveFolder(verified);
+      setTargetDriveFolder(verified, accountEmail);
       setFolderLinkInput('');
       setFolderLinkError(null);
       notify(
@@ -1687,7 +1694,7 @@ export default function App() {
     setDriveConnected(true);
 
     // If user pasted a Drive folder link in the input box without clicking "Chọn link", verify & lock it now
-    let resolvedTargetFolder = targetDriveFolder;
+    let resolvedTargetFolder = folderFor(activeEmail);
     if (!resolvedTargetFolder && folderLinkInput.trim()) {
       const parsedId = extractDriveFolderId(folderLinkInput);
       if (!parsedId) {
@@ -1701,7 +1708,7 @@ export default function App() {
       setFolderLinkError(null);
       try {
         resolvedTargetFolder = await verifyDriveFolderById(token, parsedId);
-        setTargetDriveFolder(resolvedTargetFolder);
+        setTargetDriveFolder(resolvedTargetFolder, activeEmail);
         setFolderLinkInput('');
       } catch (err) {
         const msg =
