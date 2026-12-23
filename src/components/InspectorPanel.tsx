@@ -659,8 +659,8 @@ export function InspectorPanel({
   return (
     <aside className="flex flex-col shrink-0 lg:w-[344px] border-t lg:border-t-0 lg:border-l border-white/[0.08] bg-[#111113] overflow-hidden">
       {/* Header & 3 Segmented Tabs */}
-      <div className="px-4 pt-3.5 pb-3 border-b border-white/[0.08] space-y-2.5">
-        <div className="flex items-center justify-between gap-2">
+      <div className="p-3 border-b border-white/[0.08] space-y-2">
+        <div className="flex items-center justify-between gap-2 px-1">
           <span className="text-[13px] font-semibold text-[#F4F3EF]">
             Tuỳ chỉnh
           </span>
@@ -669,11 +669,11 @@ export function InspectorPanel({
           </span>
         </div>
 
-        <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#09090B] border border-white/[0.08]">
+        <div className="grid grid-cols-3 gap-2 p-2 rounded-xl bg-[#09090B] border border-white/[0.08]">
           <button
             type="button"
             onClick={() => setTab('watermark')}
-            className={`flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
+            className={`flex items-center justify-center gap-1.5 h-10 min-w-0 px-1 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
               tab === 'watermark'
                 ? 'bg-[#1F1F25] text-[#F4F3EF] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'
                 : 'text-[#A1A1AA] hover:text-[#F4F3EF] hover:bg-white/[0.04]'
@@ -689,7 +689,7 @@ export function InspectorPanel({
           <button
             type="button"
             onClick={() => setTab('antiai')}
-            className={`flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
+            className={`flex items-center justify-center gap-1.5 h-10 min-w-0 px-1 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
               tab === 'antiai'
                 ? 'bg-[#1F1F25] text-[#F4F3EF] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'
                 : 'text-[#A1A1AA] hover:text-[#F4F3EF] hover:bg-white/[0.04]'
@@ -705,7 +705,7 @@ export function InspectorPanel({
           <button
             type="button"
             onClick={() => setTab('export')}
-            className={`flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
+            className={`flex items-center justify-center gap-1.5 h-10 min-w-0 px-1 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
               tab === 'export'
                 ? 'bg-[#1F1F25] text-[#F4F3EF] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'
                 : 'text-[#A1A1AA] hover:text-[#F4F3EF] hover:bg-white/[0.04]'

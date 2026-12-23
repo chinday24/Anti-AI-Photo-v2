@@ -59,10 +59,10 @@ export function OutputActionBar({
 
   return (
     <div className="output-bar shrink-0 border-t border-white/[0.08] bg-[#0E0E10] p-3">
-      <div className="output-bar-card rounded-xl border border-white/[0.08] bg-[#151518] p-3 space-y-2.5">
+      <div className="output-bar-card rounded-xl border border-white/[0.08] bg-[#151518] p-2 space-y-2">
         {/* Summary / progress */}
         {busy && progress ? (
-          <div className="space-y-1.5">
+          <div className="space-y-1.5 px-1">
             <div className="flex items-center justify-between gap-2 text-[11px]">
               <span className="inline-flex items-center gap-1.5 font-semibold text-[#F4F3EF] min-w-0">
                 <Loader2 className="w-3.5 h-3.5 animate-spin text-[#E5A93B] shrink-0" />
@@ -87,7 +87,7 @@ export function OutputActionBar({
             )}
           </div>
         ) : (
-          <div className="flex items-center justify-between gap-2 text-[11px]">
+          <div className="flex items-center justify-between gap-2 px-1 text-[11px]">
             <span className="inline-flex items-center gap-1.5 text-[#D4D4D8]">
               <CheckCircle2
                 className={`w-3.5 h-3.5 ${nothingSelected ? 'text-[#71717A]' : 'text-[#E5A93B]'}`}
@@ -107,7 +107,7 @@ export function OutputActionBar({
               type="button"
               disabled={busy || nothingSelected}
               onClick={onSaveLocal}
-              className="inline-flex items-center justify-center gap-1.5 h-9 px-2 rounded-lg bg-[#1C1C22] hover:bg-[#26262E] border border-white/[0.14] disabled:opacity-45 disabled:cursor-not-allowed text-[#F4F3EF] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center justify-center gap-1.5 h-10 px-2 rounded-lg bg-[#1C1C22] hover:bg-[#26262E] border border-white/[0.14] disabled:opacity-45 disabled:cursor-not-allowed text-[#F4F3EF] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
               title="Lưu ảnh đã chọn về máy tính"
             >
               <FolderOutput className="w-3.5 h-3.5 text-[#E5A93B]" />
@@ -118,7 +118,7 @@ export function OutputActionBar({
             type="button"
             disabled={!busy && nothingSelected}
             onClick={handleCancel}
-            className={`output-bar-cancel inline-flex items-center justify-center gap-1.5 h-9 px-2 rounded-lg border border-[#EF4444]/40 bg-transparent hover:bg-[#EF4444]/10 disabled:opacity-40 disabled:cursor-not-allowed text-[#F87171] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+            className={`output-bar-cancel inline-flex items-center justify-center gap-1.5 h-10 px-2 rounded-lg border border-[#EF4444]/40 bg-transparent hover:bg-[#EF4444]/10 disabled:opacity-40 disabled:cursor-not-allowed text-[#F87171] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
               onSaveLocal ? '' : 'col-span-2'
             }`}
             title={busy ? 'Dừng tác vụ đang chạy' : 'Bỏ chọn tất cả ảnh'}
@@ -132,7 +132,7 @@ export function OutputActionBar({
           type="button"
           disabled={busy || nothingSelected}
           onClick={onExportDrive}
-          className="w-full inline-flex items-center justify-center gap-2 h-10 px-3 rounded-lg bg-[#E5A93B] hover:bg-[#F0B84F] disabled:opacity-45 disabled:cursor-not-allowed text-[#0B0B0C] text-[13px] font-semibold transition-colors cursor-pointer whitespace-nowrap"
+          className="w-full inline-flex items-center justify-center gap-2 h-10 px-3 rounded-lg bg-[#E5A93B] hover:bg-[#F0B84F] disabled:opacity-45 disabled:cursor-not-allowed text-[#0B0B0C] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
         >
           <HardDrive className="w-4 h-4" />
           <span>
