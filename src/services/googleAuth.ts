@@ -317,8 +317,19 @@ export async function trySilentDriveToken(
   const clientId = (
     firebaseConfig as { oAuthClientId?: string }
   ).oAuthClientId;
-  if (!clientId || !hasGrantedDriveBefore() || gisOriginBlocked) {
+  if (!clientId || !hasGrantedDriveBefore(email) || gisOriginBlocked) {
     return null;
+  }
+  // Packaged Electron uses the system-browser PKCE flow and encrypted refresh token.
+  if (typeof window !== 'undefined' && window.antiAiDesktop?.googleOAuthRefresh) {
+    try {
+      const refreshed = await window.antiAiDesktop.googleOAuthRefresh({ clientId });
+      if (!refreshed?.accessToken) return null;
+      setInMemoryToken(refreshed.accessToken, refreshed.expiresIn);
+      return refreshed.accessToken;
+    } catch {
+      return null;
+    }
   }
   if (activeSilentPromise) {
     return activeSilentPromise;
@@ -759,7 +770,25 @@ export async function googleSignIn(options?: {
   try {
     isSigningIn = true;
 
-    // Always use Firebase Auth popup first (including Electron localhost):
+    // In the installed Windows app, use the default browser + loopback PKCE.
+    // This avoids GIS JavaScript-origin checks and never embeds a client secret.
+    const desktop = typeof window !== 'undefined' ? window.antiAiDesktop : undefined;
+    const desktopClientId = (firebaseConfig as { oAuthClientId?: string }).oAuthClientId;
+    if (desktop?.googleOAuthSignIn && desktopClientId) {
+      const tokenResult = await desktop.googleOAuthSignIn({
+        clientId: desktopClientId,
+        forceConsent,
+        loginHint: forceAccountPicker ? undefined : options?.loginHint,
+      });
+      setInMemoryToken(tokenResult.accessToken, tokenResult.expiresIn);
+      const profile = await fetchDriveAccountProfile(tokenResult.accessToken, options?.loginHint);
+      saveStoredGisProfile(profile);
+      setDriveGrantedFlag(true, profile.email);
+      saveGoogleAccount(profile);
+      return { user: profile, accessToken: tokenResult.accessToken };
+    }
+
+    // Browser build: Firebase Auth popup first; GIS remains the web fallback.
     // Firebase routes OAuth via https://<project>.firebaseapp.com/__/auth/handler where
     // localhost is authorized by default, avoiding Google Cloud Error 400: origin_mismatch.
     const provider = buildGoogleProvider({
@@ -964,5 +993,10 @@ export async function logout(): Promise<void> {
     clearCachedAccessToken();
     saveStoredGisProfile(null);
     setDriveGrantedFlag(false);
+    try {
+      await window.antiAiDesktop?.googleOAuthSignOut?.();
+    } catch {
+      // Local sign-out still completes if the desktop token store is unavailable.
+    }
   }
 }
