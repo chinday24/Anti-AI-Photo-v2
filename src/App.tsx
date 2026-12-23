@@ -57,6 +57,7 @@ import {
   clearCachedLicense,
   getCachedLicense,
   getCachedTrial,
+  saveCachedTrial,
   getHighWaterMarkMs,
   initOrSyncTrial,
   revalidateCachedLicense,
@@ -677,8 +678,27 @@ export default function App() {
           notify('License Key đã được Admin mở khoá!', 'success');
         }
       },
-      () => {
-        // Non-fatal offline/network listener errors are logged inside licenseService
+      (error) => {
+        // Fail closed when the live license subscription is denied or terminates.
+        // Firestore retries transient network interruptions internally; terminal
+        // listener errors must never leave a previously cached license usable.
+        const current = activeLicenseRef.current;
+        if (current) {
+          const blocked: CachedLicenseState = {
+            ...current,
+            status: 'revoked',
+            lastCheckedAtMs: Date.now(),
+          };
+          setActiveLicense(blocked);
+          setClockTickMs(Date.now());
+          abortActiveOutputs();
+          const message =
+            'Không thể xác minh trạng thái bản quyền trực tiếp với máy chủ. Phần mềm đã tạm khóa chức năng xuất ảnh để bảo vệ bản quyền. Vui lòng kiểm tra kết nối hoặc liên hệ Admin.';
+          setLicenseError(message);
+          setLicenseModalOpen(true);
+          notify(message, 'warn');
+        }
+        console.error('[License realtime] Subscription stopped:', error);
       }
     );
   }, [activeLicenseKey, activeLicenseDeviceId, abortActiveOutputs, notify]);
@@ -716,8 +736,28 @@ export default function App() {
         }
       },
       undefined,
-      () => {
-        // Non-fatal offline/network listener errors are logged inside licenseService
+      (error) => {
+        // A trial-only device must fail closed if its live admin block status
+        // can no longer be verified. A valid paid license remains independent.
+        const hasValidLicense = isLicenseCurrentlyValid(
+          activeLicenseRef.current,
+          Date.now()
+        );
+        if (!hasValidLicense) {
+          const currentTrial = getCachedTrial();
+          if (currentTrial && currentTrial.machineId === trialMachineId) {
+            const blockedTrial = { ...currentTrial, blocked: true };
+            saveCachedTrial(blockedTrial);
+            setTrialState(blockedTrial);
+          }
+          abortActiveOutputs();
+          const message =
+            'Không thể xác minh trạng thái dùng thử với máy chủ. Phần mềm đã tạm khóa chức năng xuất ảnh. Vui lòng kiểm tra Internet hoặc liên hệ Admin.';
+          setLicenseError(message);
+          setLicenseModalOpen(true);
+          notify(message, 'warn');
+        }
+        console.error('[Trial realtime] Subscription stopped:', error);
       }
     );
   }, [trialMachineId, abortActiveOutputs, notify]);
