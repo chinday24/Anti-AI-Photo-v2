@@ -54,8 +54,6 @@ function setSampleCache(key: string, value: MeasuredSample): void {
 
 const MODE_OPTIONS: Array<{ id: ResizeMode; label: string }> = [
   { id: 'maxEdge', label: 'Cạnh dài' },
-  { id: 'width', label: 'Rộng' },
-  { id: 'height', label: 'Cao' },
   { id: 'percent', label: 'Tỷ lệ %' },
   { id: 'exact', label: 'W × H' },
 ];
@@ -71,7 +69,6 @@ const MAX_EDGE_PRESETS = [
   { value: 0, label: 'Gốc' },
 ];
 
-const DIMENSION_PRESETS = [800, 1080, 1200, 1600, 1920, 2048];
 const PERCENT_PRESETS = [25, 40, 50, 65, 75, 100];
 const EXACT_PRESETS = [
   { label: 'Vuông 1:1', w: 1080, h: 1080 },
@@ -104,7 +101,10 @@ export function ResizeControls({
 }: ResizeControlsProps) {
   const resizeEnabled = protection.resizeEnabled !== false;
   const compressEnabled = protection.compressEnabled !== false;
-  const mode: ResizeMode = protection.resizeMode || 'maxEdge';
+  const mode: ResizeMode =
+    protection.resizeMode === 'percent' || protection.resizeMode === 'exact'
+      ? protection.resizeMode
+      : 'maxEdge';
 
   const effectiveOverrideFormat = useMemo<ExportFormat | undefined>(() => {
     if (!keepOriginalExt || !samplePhoto) return undefined;
@@ -443,7 +443,7 @@ export function ResizeControls({
             </div>
             <p className="text-[11px] text-[#71717A] mt-0.5">
               {resizeEnabled
-                ? 'Chọn chế độ cạnh dài, rộng/cao, phần trăm (%) hoặc khung W×H.'
+                ? 'Chọn chế độ cạnh dài, phần trăm (%) hoặc khung W×H.'
                 : 'Đang tắt — giữ nguyên kích thước pixel gốc của ảnh.'}
             </p>
           </div>
@@ -452,7 +452,7 @@ export function ResizeControls({
         {resizeEnabled && (
           <div className="space-y-2.5 pt-1 border-t border-white/[0.06]">
             {/* Resize mode tabs */}
-            <div className="grid grid-cols-5 gap-1 p-0.5 rounded-md bg-[#0B0B0C] border border-white/[0.06]">
+            <div className="grid grid-cols-3 gap-1 p-0.5 rounded-md bg-[#0B0B0C] border border-white/[0.06]">
               {MODE_OPTIONS.map((opt) => (
                 <button
                   key={opt.id}
@@ -512,94 +512,6 @@ export function ResizeControls({
                     </span>
                   </div>
                 )}
-              </div>
-            )}
-
-            {mode === 'width' && (
-              <div className="space-y-2">
-                <div className="flex items-center gap-2">
-                  <span className="text-xs text-[#A1A1AA] shrink-0">
-                    Chiều rộng (px):
-                  </span>
-                  <input
-                    type="number"
-                    min={100}
-                    max={8000}
-                    step={10}
-                    value={protection.resizeWidth || 1200}
-                    onChange={(e) => {
-                      const val = Math.max(
-                        16,
-                        Math.min(8000, parseInt(e.target.value || '0', 10) || 0)
-                      );
-                      onChangeProtection({ resizeWidth: val });
-                    }}
-                    className="flex-1 min-w-0 px-2.5 py-1.5 rounded-md bg-[#0B0B0C] border border-white/[0.12] text-xs font-mono text-[#F4F3EF]"
-                  />
-                </div>
-                <div className="grid grid-cols-6 gap-1">
-                  {DIMENSION_PRESETS.map((w) => (
-                    <button
-                      key={w}
-                      type="button"
-                      onClick={() => onChangeProtection({ resizeWidth: w })}
-                      className={`py-1 rounded text-[10px] font-mono tabular-nums border cursor-pointer ${
-                        protection.resizeWidth === w
-                          ? 'bg-[#E5A93B]/15 border-[#E5A93B] text-[#F5E6C4]'
-                          : 'bg-[#19191D] border-white/[0.06] text-[#A1A1AA] hover:text-[#F4F3EF]'
-                      }`}
-                    >
-                      {w}
-                    </button>
-                  ))}
-                </div>
-                <p className="text-[11px] text-[#71717A]">
-                  Tự tính chiều cao để giữ nguyên tỷ lệ ảnh gốc.
-                </p>
-              </div>
-            )}
-
-            {mode === 'height' && (
-              <div className="space-y-2">
-                <div className="flex items-center gap-2">
-                  <span className="text-xs text-[#A1A1AA] shrink-0">
-                    Chiều cao (px):
-                  </span>
-                  <input
-                    type="number"
-                    min={100}
-                    max={8000}
-                    step={10}
-                    value={protection.resizeHeight || 1200}
-                    onChange={(e) => {
-                      const val = Math.max(
-                        16,
-                        Math.min(8000, parseInt(e.target.value || '0', 10) || 0)
-                      );
-                      onChangeProtection({ resizeHeight: val });
-                    }}
-                    className="flex-1 min-w-0 px-2.5 py-1.5 rounded-md bg-[#0B0B0C] border border-white/[0.12] text-xs font-mono text-[#F4F3EF]"
-                  />
-                </div>
-                <div className="grid grid-cols-6 gap-1">
-                  {DIMENSION_PRESETS.map((h) => (
-                    <button
-                      key={h}
-                      type="button"
-                      onClick={() => onChangeProtection({ resizeHeight: h })}
-                      className={`py-1 rounded text-[10px] font-mono tabular-nums border cursor-pointer ${
-                        protection.resizeHeight === h
-                          ? 'bg-[#E5A93B]/15 border-[#E5A93B] text-[#F5E6C4]'
-                          : 'bg-[#19191D] border-white/[0.06] text-[#A1A1AA] hover:text-[#F4F3EF]'
-                      }`}
-                    >
-                      {h}
-                    </button>
-                  ))}
-                </div>
-                <p className="text-[11px] text-[#71717A]">
-                  Tự tính chiều rộng để giữ nguyên tỷ lệ ảnh gốc.
-                </p>
               </div>
             )}
 

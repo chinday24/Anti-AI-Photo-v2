@@ -8,6 +8,8 @@ import {
   Maximize2,
   ScanFace,
   X,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import {
   formatBytes,
@@ -53,6 +55,31 @@ export function ExportPreviewCard({
   const [meta, setMeta] = useState<RenderedPreviewMeta | null>(null);
   const [error, setError] = useState<string | null>(null);
   const prevUrlRef = useRef<string | null>(null);
+  const [zoom, setZoom] = useState(1);
+  const zoomAreaRef = useRef<HTMLDivElement | null>(null);
+
+  const clampZoom = (z: number) => Math.min(4, Math.max(0.5, Math.round(z * 100) / 100));
+
+  // Reset zoom whenever the lightbox opens or the photo changes
+  useEffect(() => {
+    setZoom(1);
+  }, [lightboxOpen, indexOffset]);
+
+  // Mouse wheel = zoom only (no panning by drag). Callback ref so the
+  // listener is attached whenever the lightbox element actually mounts.
+  const wheelCleanupRef = useRef<(() => void) | null>(null);
+  const attachZoomArea = (el: HTMLDivElement | null) => {
+    wheelCleanupRef.current?.();
+    wheelCleanupRef.current = null;
+    zoomAreaRef.current = el;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      setZoom((z) => clampZoom(z + (e.deltaY < 0 ? 0.15 : -0.15)));
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    wheelCleanupRef.current = () => el.removeEventListener('wheel', onWheel);
+  };
 
   // Pick initial index matching preferredPhotoId if present
   const baseIndex = useMemo(() => {
@@ -343,6 +370,32 @@ export function ExportPreviewCard({
                 <Eye className="w-3.5 h-3.5" />
                 <span>{showOriginal ? 'Đang xem ảnh gốc' : 'Xem ảnh gốc'}</span>
               </button>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  aria-label="Thu nhỏ"
+                  onClick={() => setZoom((z) => clampZoom(z - 0.25))}
+                  className="w-8 h-8 rounded-lg bg-white/[0.08] hover:bg-white/[0.16] text-[#F4F3EF] flex items-center justify-center cursor-pointer"
+                >
+                  <ZoomOut className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  aria-label="Về kích thước vừa khung"
+                  onClick={() => setZoom(1)}
+                  className="font-mono text-[#A1A1AA] hover:text-[#F4F3EF] min-w-[52px] text-center tabular-nums cursor-pointer"
+                >
+                  {Math.round(zoom * 100)}%
+                </button>
+                <button
+                  type="button"
+                  aria-label="Phóng to"
+                  onClick={() => setZoom((z) => clampZoom(z + 0.25))}
+                  className="w-8 h-8 rounded-lg bg-white/[0.08] hover:bg-white/[0.16] text-[#F4F3EF] flex items-center justify-center cursor-pointer"
+                >
+                  <ZoomIn className="w-4 h-4" />
+                </button>
+              </div>
               {photos.length > 1 && (
                 <div className="flex items-center gap-1">
                   <button
@@ -377,13 +430,23 @@ export function ExportPreviewCard({
             </div>
           </div>
           <div
-            className="flex-1 min-h-0 flex items-center justify-center overflow-hidden"
+            ref={attachZoomArea}
+            className="flex-1 min-h-0 overflow-auto flex"
             onClick={(e) => e.stopPropagation()}
+            onContextMenu={(e) => e.preventDefault()}
           >
             <img
               src={displayUrl}
               alt={activePhoto.name}
-              className="max-w-full max-h-full object-contain rounded-lg shadow-2xl select-none"
+              draggable={false}
+              onDragStart={(e) => e.preventDefault()}
+              style={{
+                height: `calc((100vh - 130px) * ${zoom})`,
+                width: 'auto',
+                maxWidth: 'none',
+                maxHeight: 'none',
+              }}
+              className="m-auto shrink-0 object-contain rounded-lg shadow-2xl select-none"
             />
           </div>
         </div>

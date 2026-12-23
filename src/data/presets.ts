@@ -7,7 +7,7 @@ import type {
 
 export const DEFAULT_WATERMARK: WatermarkConfig = {
   contentMode: 'text',
-  text: '© STUDIO MINH ANH',
+  text: '© HaHaHiHi STUDIO',
   subtext: 'BẢN XEM TRƯỚC · KHÔNG SAO CHÉP',
   pattern: 'stagger',
   angle: -32,
@@ -21,7 +21,7 @@ export const DEFAULT_WATERMARK: WatermarkConfig = {
   logoDataUrl: null,
   logoScale: 1.0,
   showCornerStamp: true,
-  cornerText: '© Studio Minh Anh · Chưa cấp phép in ấn',
+  cornerText: '© HaHaHiHi STUDIO · Chưa cấp phép in ấn',
   showPhotoCode: true,
   uppercase: true,
   fontWeight: 'bold',
@@ -161,7 +161,7 @@ export const DEFAULT_PROTECTION: ProtectionConfig = {
 
 export const DEFAULT_ALBUM: AlbumMeta = {
   title: 'Bộ ảnh xem trước — Tháng 12/2026',
-  studioName: 'Studio Minh Anh',
+  studioName: 'HaHaHiHi STUDIO',
   contactInfo: 'Zalo / SĐT: 0909 123 456',
   noteForClient:
     'Anh/chị vui lòng bấm biểu tượng trái tim để chọn những tấm ưng ý và ghi chú yêu cầu chỉnh sửa nếu cần. Ảnh xem trước đã gắn dấu bản quyền và giảm độ phân giải.',

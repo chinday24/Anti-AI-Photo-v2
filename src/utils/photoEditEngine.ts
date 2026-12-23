@@ -399,7 +399,7 @@ function applyWrinkleSmoothStroke(
   const blurRadius = Math.max(4, Math.min(24, Math.round(r * 0.42)));
   const strength = Math.max(0.1, Math.min(1, stroke.strength || 0.75));
   const tol = Math.max(10, Math.min(95, stroke.tolerance ?? 38));
-  const tolSq = tol * tol * 3;
+  const tolSq = tol * tol * 3 * 1.5;
 
   const pts = stroke.points.map((p) => ({ x: p.x * w, y: p.y * h }));
   let minX = w;
@@ -445,7 +445,7 @@ function applyWrinkleSmoothStroke(
 
       const norm = Math.sqrt(d2) / r;
       const spatial = 1 - norm * norm;
-      const alpha = spatial * edgeWeight * strength;
+      const alpha = Math.min(1, spatial * edgeWeight * strength * 1.2);
 
       src[idx] = clampByte(src[idx] * (1 - alpha) + blurred[idx] * alpha);
       src[idx + 1] = clampByte(src[idx + 1] * (1 - alpha) + blurred[idx + 1] * alpha);
@@ -544,7 +544,8 @@ function applyAutoBackdropSmooth(
   tolerance: number,
   faceZones?: DetectedFaceZone[]
 ): void {
-  const safeStr = Math.max(0, Math.min(1, strength));
+  // Perceptual boost: the same slider now flattens folds noticeably harder
+  const safeStr = 1 - Math.pow(1 - Math.max(0, Math.min(1, strength)), 1.7);
   if (safeStr <= 0.02 || w < 16 || h < 16) return;
 
   const imgData = ctx.getImageData(0, 0, w, h);
@@ -555,8 +556,8 @@ function applyAutoBackdropSmooth(
 
   // Two-scale smoothing: broad blur removes deep folds, medium blur cleans crease ridges
   const maxDim = Math.max(w, h);
-  const blurBroad = boxBlurRgba(src, w, h, Math.max(8, Math.min(30, Math.round(maxDim * 0.028))));
-  const blurFine = boxBlurRgba(src, w, h, Math.max(4, Math.min(14, Math.round(maxDim * 0.011))));
+  const blurBroad = boxBlurRgba(src, w, h, Math.max(10, Math.min(44, Math.round(maxDim * 0.04))));
+  const blurFine = boxBlurRgba(src, w, h, Math.max(5, Math.min(20, Math.round(maxDim * 0.016))));
 
   // Precompute fast luminance array for Sobel gradient lock
   const lum = new Float32Array(w * h);
@@ -564,9 +565,9 @@ function applyAutoBackdropSmooth(
     lum[p] = 0.2126 * src[i] + 0.7152 * src[i + 1] + 0.0722 * src[i + 2];
   }
 
-  const tolSq = Math.max(10, tolerance * 1.15) ** 2 * 3;
-  const edgeTolSq = Math.max(8, tolerance * 0.92) ** 2 * 3;
-  const sobelCutoff = Math.max(22, tolerance * 1.6);
+  const tolSq = Math.max(12, tolerance * 1.4) ** 2 * 3;
+  const edgeTolSq = Math.max(10, tolerance * 1.2) ** 2 * 3;
+  const sobelCutoff = Math.max(28, tolerance * 2.0);
   const hasFaces = Boolean(faceZones && faceZones.length > 0);
 
   for (let y = 1; y < h - 1; y++) {
@@ -628,9 +629,9 @@ function applyAutoBackdropSmooth(
       if (sobelLock <= 0.02) continue;
 
       // Blend target between broad wave flattening and fine crease removal
-      const targetR = blurBroad[idx] * 0.65 + blurFine[idx] * 0.35;
-      const targetG = blurBroad[idx + 1] * 0.65 + blurFine[idx + 1] * 0.35;
-      const targetB = blurBroad[idx + 2] * 0.65 + blurFine[idx + 2] * 0.35;
+      const targetR = blurBroad[idx] * 0.72 + blurFine[idx] * 0.28;
+      const targetG = blurBroad[idx + 1] * 0.72 + blurFine[idx + 1] * 0.28;
+      const targetB = blurBroad[idx + 2] * 0.72 + blurFine[idx + 2] * 0.28;
 
       const edr = src[idx] - targetR;
       const edg = src[idx + 1] - targetG;
@@ -639,8 +640,11 @@ function applyAutoBackdropSmooth(
       if (rangeWeight <= 0.02) continue;
 
       // Softly nudge flattened shadows a tiny bit closer to the ideal lighting plane
-      const planePull = safeStr * bgMatch * sobelLock * rangeWeight * 0.22;
-      const alpha = safeStr * bgMatch * sobelLock * rangeWeight * (1 - subjectProtect);
+      const planePull = safeStr * bgMatch * sobelLock * rangeWeight * 0.36;
+      const alpha = Math.min(
+        1,
+        safeStr * bgMatch * sobelLock * rangeWeight * (1 - subjectProtect) * 1.25
+      );
 
       const finalR = targetR * (1 - planePull) + br * planePull;
       const finalG = targetG * (1 - planePull) + bg * planePull;

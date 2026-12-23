@@ -143,7 +143,7 @@ const STORAGE_PROTECTION_KEY = 'antiai_protection_v1';
 const STORAGE_WATERMARK_KEY = 'antiai_watermark_v1';
 const STORAGE_EXPORT_PREFS_KEY = 'antiai_export_prefs_v1';
 
-const VALID_RESIZE_MODES = new Set(['maxEdge', 'width', 'height', 'percent', 'exact']);
+const VALID_RESIZE_MODES = new Set(['maxEdge', 'percent', 'exact']);
 const VALID_EXPORT_FORMATS = new Set(['image/jpeg', 'image/webp', 'image/png']);
 const VALID_ANTI_AI_LEVELS = new Set(['off', 'medium', 'strong', 'max', 'extreme']);
 const VALID_CONTENT_MODES = new Set(['text', 'logo', 'both']);
@@ -2434,6 +2434,13 @@ export default function App() {
             onQuickExportDrive={() => void handleExportToDrive()}
             onGoToWatermark={() => setActiveView('studio')}
             onAddFiles={handleAddFiles}
+            onPickFolderDirect={
+              getLocalSourceInfo().hasElectronBridge ||
+              (getLocalSourceInfo().hasDirectoryPicker &&
+                !getLocalSourceInfo().isIframe)
+                ? () => void handlePickFolderDirect()
+                : undefined
+            }
             onNotify={notify}
           />
         )}

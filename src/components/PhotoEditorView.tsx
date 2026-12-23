@@ -10,6 +10,7 @@ import {
   Eye,
   FlipHorizontal2,
   FolderArchive,
+  FolderUp,
   HardDriveDownload,
   Plus,
   Redo2,
@@ -24,6 +25,7 @@ import {
   Wand2,
 } from 'lucide-react';
 import { detectFacesFromDrawable } from '../services/faceDetector';
+import type { IncomingPhotoFile } from './Filmstrip';
 import type {
   ColorAdjustments,
   DetectedFaceZone,
@@ -108,7 +110,8 @@ interface PhotoEditorViewProps {
   onQuickDownloadZip: () => void;
   onQuickExportDrive: () => void;
   onGoToWatermark: () => void;
-  onAddFiles: (files: FileList | File[]) => void;
+  onAddFiles: (files: FileList | File[] | IncomingPhotoFile[]) => void;
+  onPickFolderDirect?: () => void;
   onNotify: (msg: string, kind?: 'info' | 'success' | 'warn') => void;
 }
 
@@ -162,8 +165,41 @@ export function PhotoEditorView({
   onQuickExportDrive,
   onGoToWatermark,
   onAddFiles,
+  onPickFolderDirect,
   onNotify,
 }: PhotoEditorViewProps) {
+  const folderInputRef = useRef<HTMLInputElement | null>(null);
+  useEffect(() => {
+    const el = folderInputRef.current;
+    if (!el) return;
+    el.setAttribute('webkitdirectory', '');
+    el.setAttribute('directory', '');
+  });
+  const handleFolderInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    if (!files || files.length === 0) return;
+    const mapped: IncomingPhotoFile[] = [];
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i];
+      const rawRel = (f as File & { webkitRelativePath?: string }).webkitRelativePath;
+      if (rawRel) {
+        const parts = rawRel.split('/').filter(Boolean);
+        mapped.push({
+          file: f,
+          relativeFolder: parts.length > 2 ? parts.slice(1, -1).join('/') : '',
+          rootFolderName: parts.length > 1 ? parts[0] : undefined,
+        });
+      } else {
+        mapped.push({ file: f });
+      }
+    }
+    onAddFiles(mapped);
+    e.target.value = '';
+  };
+  const pickFolder = () => {
+    if (onPickFolderDirect) onPickFolderDirect();
+    else folderInputRef.current?.click();
+  };
   const [tool, setTool] = useState<EditorTool>('crop');
   const [showOriginal, setShowOriginal] = useState(false);
   const [autoTrimTolerance, setAutoTrimTolerance] = useState(28);
@@ -839,12 +875,34 @@ export function PhotoEditorView({
           <Upload className="w-4 h-4" />
           <span>Tải ảnh lên ngay</span>
         </button>
+        <input
+          ref={folderInputRef}
+          type="file"
+          multiple
+          className="hidden"
+          onChange={handleFolderInputChange}
+        />
+        <button
+          type="button"
+          onClick={pickFolder}
+          className="mt-2 inline-flex items-center gap-2 px-5 py-2 rounded-xl border border-[#E5A93B]/40 text-[#F6D58E] text-sm font-medium cursor-pointer hover:bg-[#E5A93B]/10"
+        >
+          <FolderUp className="w-4 h-4" />
+          <span>Chọn thư mục</span>
+        </button>
       </div>
     );
   }
 
   return (
     <div className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden bg-[#0B0B0C]">
+      <input
+        ref={folderInputRef}
+        type="file"
+        multiple
+        className="hidden"
+        onChange={handleFolderInputChange}
+      />
       <input
         ref={fileInputRef}
         type="file"
@@ -1034,14 +1092,25 @@ export function PhotoEditorView({
         <div className="h-[92px] shrink-0 border-t border-white/[0.08] bg-[#0F0F12] px-3 py-2 flex items-center gap-3">
           {/* Batch selection controls */}
           <div className="flex flex-col justify-between h-full shrink-0 pr-2 border-r border-white/[0.08] min-w-[116px]">
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#E5A93B]/15 hover:bg-[#E5A93B]/25 border border-[#E5A93B]/35 text-[11px] font-semibold text-[#F6D58E] cursor-pointer whitespace-nowrap"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Thêm ảnh</span>
-            </button>
+            <div className="flex items-stretch gap-1">
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="flex-1 inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#E5A93B]/15 hover:bg-[#E5A93B]/25 border border-[#E5A93B]/35 text-[11px] font-semibold text-[#F6D58E] cursor-pointer whitespace-nowrap"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Thêm ảnh</span>
+              </button>
+              <button
+                type="button"
+                onClick={pickFolder}
+                title="Chọn thư mục (giữ nguyên thư mục con)"
+                aria-label="Thêm cả thư mục"
+                className="inline-flex items-center justify-center px-2 rounded-lg bg-[#E5A93B]/15 hover:bg-[#E5A93B]/25 border border-[#E5A93B]/35 text-[#F6D58E] cursor-pointer"
+              >
+                <FolderUp className="w-3.5 h-3.5" />
+              </button>
+            </div>
             <div className="flex items-center justify-between gap-2 text-[11px]">
               <button
                 type="button"

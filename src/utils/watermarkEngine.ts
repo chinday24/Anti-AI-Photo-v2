@@ -330,34 +330,6 @@ export function computeResizeDimensions(
   const mode = protection.resizeMode || 'maxEdge';
   const allowUpscale = Boolean(protection.resizeAllowUpscale);
 
-  if (mode === 'width') {
-    const targetW = Math.max(16, Math.round(protection.resizeWidth || 0));
-    if (!protection.resizeWidth || protection.resizeWidth <= 0) {
-      return { width: naturalWidth, height: naturalHeight, crop: false };
-    }
-    const rawScale = targetW / naturalWidth;
-    const scale = allowUpscale ? rawScale : Math.min(1, rawScale);
-    return {
-      width: Math.max(1, Math.round(naturalWidth * scale)),
-      height: Math.max(1, Math.round(naturalHeight * scale)),
-      crop: false,
-    };
-  }
-
-  if (mode === 'height') {
-    const targetH = Math.max(16, Math.round(protection.resizeHeight || 0));
-    if (!protection.resizeHeight || protection.resizeHeight <= 0) {
-      return { width: naturalWidth, height: naturalHeight, crop: false };
-    }
-    const rawScale = targetH / naturalHeight;
-    const scale = allowUpscale ? rawScale : Math.min(1, rawScale);
-    return {
-      width: Math.max(1, Math.round(naturalWidth * scale)),
-      height: Math.max(1, Math.round(naturalHeight * scale)),
-      crop: false,
-    };
-  }
-
   if (mode === 'percent') {
     const pct = Math.max(1, Math.min(200, protection.resizePercent || 100));
     const scale = allowUpscale ? pct / 100 : Math.min(1, pct / 100);
@@ -394,16 +366,6 @@ export function formatResizeSummary(protection: ProtectionConfig): string {
     return 'Kích thước gốc';
   }
   const mode = protection.resizeMode || 'maxEdge';
-  if (mode === 'width') {
-    return protection.resizeWidth > 0
-      ? `Rộng ${Math.round(protection.resizeWidth)}px`
-      : 'Kích thước gốc';
-  }
-  if (mode === 'height') {
-    return protection.resizeHeight > 0
-      ? `Cao ${Math.round(protection.resizeHeight)}px`
-      : 'Kích thước gốc';
-  }
   if (mode === 'percent') {
     return `Tỉ lệ ${Math.round(protection.resizePercent || 100)}%`;
   }
@@ -1417,12 +1379,7 @@ export function estimateOutputBytesQuick(
         const approxPixels = (protection.resizeWidth || 1200) * (protection.resizeHeight || 1200);
         areaScale = Math.max(0.05, Math.min(1.5, approxPixels / (4000 * 3000)));
       } else {
-        const edge =
-          mode === 'width'
-            ? protection.resizeWidth
-            : mode === 'height'
-              ? protection.resizeHeight
-              : protection.maxEdge;
+        const edge = protection.maxEdge;
         if (edge > 0) {
           areaScale = Math.max(0.04, Math.min(1, Math.pow(edge / 4000, 2)));
         }

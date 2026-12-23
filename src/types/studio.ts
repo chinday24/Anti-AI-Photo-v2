@@ -81,15 +81,15 @@ export interface WatermarkConfig {
 }
 
 export type AntiAiLevel = 'off' | 'medium' | 'strong' | 'max' | 'extreme';
-export type ResizeMode = 'maxEdge' | 'width' | 'height' | 'percent' | 'exact';
+export type ResizeMode = 'maxEdge' | 'percent' | 'exact';
 
 export interface ProtectionConfig {
   resizeEnabled: boolean; // checkbox toggle for resizing before export
   compressEnabled: boolean; // checkbox toggle for custom image quality/format compression
   resizeMode: ResizeMode;
   maxEdge: number; // 0 means original size, else e.g. 800, 1200, 1400, 1600, 2048
-  resizeWidth: number; // target width in px for 'width' or 'exact' modes
-  resizeHeight: number; // target height in px for 'height' or 'exact' modes
+  resizeWidth: number; // target width in px for 'exact' mode
+  resizeHeight: number; // target height in px for 'exact' mode
   resizePercent: number; // 10 to 100 for 'percent' mode
   resizeAllowUpscale: boolean; // false prevents enlarging smaller photos
   quality: number; // 0.40 to 0.95

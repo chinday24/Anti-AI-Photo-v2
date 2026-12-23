@@ -143,6 +143,9 @@ export const COLOR_PRESETS: ColorPresetOption[] = [
 
 export const LIP_COLOR_SWATCHES: Array<{ name: string; hex: string }> = [
   { name: 'Đỏ thuần', hex: '#C8233C' },
+  { name: 'Hồng phấn', hex: '#E87C9A' },
+  { name: 'Hồng baby', hex: '#F08FA8' },
+  { name: 'Hồng cánh sen', hex: '#D9507A' },
   { name: 'Hồng đào', hex: '#DF6E73' },
   { name: 'Cam đất', hex: '#C25B43' },
   { name: 'Hồng đất', hex: '#B45D6A' },
@@ -586,7 +589,7 @@ export function computeAutoColorAdjustments(
   const avgSat = satSum / count;
 
   // Exposure correction toward airy natural portrait midtone (~132)
-  const midDiff = 132 - p50;
+  const midDiff = 137 - p50;
   const exposure = Math.max(-28, Math.min(34, Math.round(midDiff * 0.42)));
 
   // Lift shadows gently when dark, recover highlights when bright
@@ -594,7 +597,7 @@ export function computeAutoColorAdjustments(
   const highlights = p98 > 242 ? -Math.min(22, Math.round((p98 - 235) * 0.85)) : 0;
 
   // Contrast & dynamic range recovery when histogram is flat/hazy
-  const contrast = range < 175 ? Math.min(24, Math.round((185 - range) * 0.22)) : 6;
+  const contrast = range < 175 ? Math.min(26, Math.round((188 - range) * 0.24)) : 10;
   const whites = p98 < 232 ? Math.min(20, Math.round((238 - p98) * 0.42)) : 0;
   const blacks = p2 > 22 ? Math.min(18, Math.round((p2 - 12) * 0.38)) : 0;
 
@@ -617,8 +620,8 @@ export function computeAutoColorAdjustments(
   }
 
   // Slight vibrance boost when image feels muted
-  const vibrance = avgSat < 0.26 ? Math.min(20, Math.round((0.3 - avgSat) * 85)) : 8;
-  const clarity = range < 190 ? 12 : 8;
+  const vibrance = avgSat < 0.28 ? Math.min(26, Math.round((0.32 - avgSat) * 95)) : 14;
+  const clarity = range < 190 ? 16 : 12;
 
   // Avoid noisy micro-adjustments on an already balanced neutral image
   const normalizeZero = (v: number) => (Math.abs(v) <= 2 ? 0 : v);
@@ -716,9 +719,19 @@ export function computeColorAdjustedPixel(
   // Contrast (mid-tone pivot at 0.5)
   if (adj.contrast !== 0) {
     const factor = 1 + adj.contrast / 130;
-    r = (r - 0.5) * factor + 0.5;
-    g = (g - 0.5) * factor + 0.5;
-    b = (b - 0.5) * factor + 0.5;
+    // Linear pivot blended with a smoothstep S-curve: richer mids, gentler highlight/shadow clipping
+    const sCurve = (v: number) => {
+      const t = v < 0 ? 0 : v > 1 ? 1 : v;
+      return t * t * (3 - 2 * t);
+    };
+    const mixS = Math.min(0.5, Math.abs(adj.contrast) / 120);
+    const curve = (v: number) => {
+      const lin = (v - 0.5) * factor + 0.5;
+      return adj.contrast > 0 ? lin * (1 - mixS) + sCurve(lin) * mixS : lin;
+    };
+    r = curve(r);
+    g = curve(g);
+    b = curve(b);
   }
 
   // Vibrance (protects already-saturated & skin tones) + Saturation
@@ -727,7 +740,11 @@ export function computeColorAdjustedPixel(
     const maxC = Math.max(r, g, b);
     const minC = Math.min(r, g, b);
     const sat = maxC - minC;
-    const vibWeight = Math.max(0, 1 - sat * 1.15);
+    let vibWeight = Math.max(0, 1 - sat * 1.15);
+    // Skin-ish warm hues (R > G > B, moderate saturation) get a softer boost so faces never turn orange
+    if (r > g && g > b && sat < 0.6 && (g - b) / Math.max(0.001, r - b) > 0.25) {
+      vibWeight *= 0.55;
+    }
     const totalSat = 1 + adj.saturation / 100 + (adj.vibrance / 130) * vibWeight;
     const safeSat = Math.max(0, totalSat);
     r = lum + (r - lum) * safeSat;
@@ -754,8 +771,10 @@ export function blendLipTintPixel(
   opacity: number,
   gloss = 0.25
 ): [number, number, number] {
-  const alpha = Math.max(0, Math.min(1, opacity));
-  if (alpha <= 0) return [rIn, gIn, bIn];
+  const rawAlpha = Math.max(0, Math.min(1, opacity));
+  if (rawAlpha <= 0) return [rIn, gIn, bIn];
+  // Perceptual opacity curve: low/mid sliders already give a visible, fresh pink
+  const alpha = 1 - Math.pow(1 - rawAlpha, 1.45);
 
   const nr = rIn / 255;
   const ng = gIn / 255;
@@ -764,19 +783,28 @@ export function blendLipTintPixel(
   const lg = lipRgb[1] / 255;
   const lb = lipRgb[2] / 255;
 
-  // Blend multiply + soft-light for rich yet skin-realistic lipstick coverage
-  const mulR = nr * lr;
-  const mulG = ng * lg;
-  const mulB = nb * lb;
+  const baseLum = 0.2126 * nr + 0.7152 * ng + 0.0722 * nb;
+  const lipLum = 0.2126 * lr + 0.7152 * lg + 0.0722 * lb;
 
+  // 1) "Color" blend: take the lipstick hue/chroma but keep the natural lip luminance
+  //    (creases, highlights and shadows survive). Shift is damped so highlights don't clip to flat white.
+  const lumShift = (baseLum - lipLum) * 0.82;
+  const colR = lr + lumShift;
+  const colG = lg + lumShift;
+  const colB = lb + lumShift;
+
+  // 2) Soft-light layer adds depth so lips don't look flat-painted
   const soft = (base: number, blend: number) =>
     blend <= 0.5
       ? base - (1 - 2 * blend) * base * (1 - base)
       : base + (2 * blend - 1) * (Math.sqrt(Math.max(0, base)) - base);
 
-  let tr = mulR * 0.48 + soft(nr, lr) * 0.52;
-  let tg = mulG * 0.48 + soft(ng, lg) * 0.52;
-  let tb = mulB * 0.48 + soft(nb, lb) * 0.52;
+  // 3) Fresh lift: dark/dull lips get a bit brighter so pink reads as healthy, not muddy
+  const freshLift = Math.max(0, 0.46 - baseLum) * 0.22;
+
+  let tr = Math.max(0, Math.min(1, colR)) * 0.62 + soft(nr, lr) * 0.38 + freshLift * lr;
+  let tg = Math.max(0, Math.min(1, colG)) * 0.62 + soft(ng, lg) * 0.38 + freshLift * lg;
+  let tb = Math.max(0, Math.min(1, colB)) * 0.62 + soft(nb, lb) * 0.38 + freshLift * lb;
 
   // Optional subtle gloss highlight on brighter lip ridges
   if (gloss > 0) {
@@ -1423,8 +1451,9 @@ export function computeAutoLipMaskInRoi(
 
       const sc = (Math.max(redDiff, 0) * 0.85 + magentaJump + lipChroma * 0.45 + depthBoost) * prior;
       // Require meaningful actual rose/red signal vs surrounding skin so uniform flat skin returns 0
-      const hasLipSignal = redDiff > 5 || (magentaJump > 7 && rgDiff > 16);
-      if (hasLipSignal && sc > 5) {
+      // Slightly more sensitive so pale pink lips on fair skin are still found
+      const hasLipSignal = redDiff > 4 || (magentaJump > 6 && rgDiff > 13);
+      if (hasLipSignal && sc > 4.5) {
         rawScore[rowOff + x] = sc;
         if (sc > maxScore) maxScore = sc;
         weightedX += x * sc;
