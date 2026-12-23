@@ -50,6 +50,7 @@ export interface WatermarkConfig {
   text: string;
   subtext: string;
   pattern: PatternMode;
+  crossEnabled?: boolean; // repeated diagonal watermark on/off (default on)
   angle: number; // -60 to 60 degrees
   opacity: number; // 0.05 to 0.90
   fontSize: number; // 14 to 72 (relative to 1000px base width)

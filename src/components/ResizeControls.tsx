@@ -132,6 +132,7 @@ export function ResizeControls({
     const wmSig = [
       watermark.contentMode,
       watermark.pattern,
+      watermark.crossEnabled,
       Math.round(watermark.opacity * 100),
       watermark.gridEnabled ? 1 : 0,
       watermark.text?.length || 0,

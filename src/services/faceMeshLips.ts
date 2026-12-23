@@ -50,13 +50,14 @@ function newCanvas(size: number): [HTMLCanvasElement, CanvasRenderingContext2D] 
   return [canvas, canvas.getContext('2d', { willReadFrequently: true })!];
 }
 
-function meshOneFace(
+/** Face Mesh on a square crop around one candidate face. Points are in source pixels. */
+function meshCrop(
   landmarker: FaceLandmarker,
   source: CanvasImageSource,
   srcW: number,
   srcH: number,
   face: DetectedFaceZone
-): LipMask | null {
+) {
   // Square crop around the face, so small faces in big photos still get enough pixels
   const side = Math.max(64, 2 * Math.max(face.rx * srcW, face.ry * srcH) * 1.25);
   const left = face.x * srcW - side / 2;
@@ -76,6 +77,45 @@ function meshOneFace(
   );
   const points = landmarker.detect(input).faceLandmarks?.[0];
   if (!points) return null;
+  return { points, left, top, side };
+}
+
+/**
+ * Double-check detector candidates with Face Mesh.
+ * `mesh` is the 478 landmarks in source pixels, or null when no face is confirmed there.
+ * Returns null when Face Mesh itself is unavailable.
+ */
+export async function meshCandidates(
+  source: CanvasImageSource,
+  srcW: number,
+  srcH: number,
+  faces: DetectedFaceZone[]
+): Promise<Array<{ x: number; y: number }[] | null> | null> {
+  const landmarker = await loadLandmarker();
+  if (!landmarker) return null;
+  return faces.map((face) => {
+    try {
+      const hit = meshCrop(landmarker, source, srcW, srcH, face);
+      return hit
+        ? hit.points.map((p) => ({ x: hit.left + p.x * hit.side, y: hit.top + p.y * hit.side }))
+        : null;
+    } catch (err) {
+      console.warn('Face Mesh check failed:', err);
+      return null;
+    }
+  });
+}
+
+function meshOneFace(
+  landmarker: FaceLandmarker,
+  source: CanvasImageSource,
+  srcW: number,
+  srcH: number,
+  face: DetectedFaceZone
+): LipMask | null {
+  const hit = meshCrop(landmarker, source, srcW, srcH, face);
+  if (!hit) return null;
+  const { points, left, top, side } = hit;
 
   const [, maskCtx] = newCanvas(MASK_SIZE);
   maskCtx.beginPath();

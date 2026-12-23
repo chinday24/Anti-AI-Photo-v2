@@ -548,8 +548,24 @@ export function InspectorPanel({
               title="Bố cục phủ chéo"
               open={openSections.layout}
               onToggle={() => toggleSection('layout')}
-              badge={`${watermark.angle}° · ${Math.round(watermark.opacity * 100)}%`}
+              badge={
+                watermark.crossEnabled === false
+                  ? 'Tắt'
+                  : `${watermark.angle}° · ${Math.round(watermark.opacity * 100)}%`
+              }
             >
+              <label className="flex items-center gap-2.5 text-xs text-[#F4F3EF] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={watermark.crossEnabled !== false}
+                  onChange={(e) => onChangeWatermark({ crossEnabled: e.target.checked })}
+                  className="accent-[#E5A93B]"
+                />
+                <span>Bật phủ chéo</span>
+              </label>
+
+              {watermark.crossEnabled !== false && (
+              <>
               <div className="grid grid-cols-2 gap-1.5">
                 {PATTERN_OPTIONS.map((opt) => (
                   <button
@@ -605,6 +621,8 @@ export function InspectorPanel({
                   onChange={(v) => onChangeWatermark({ spacingY: v })}
                 />
               </div>
+              </>
+              )}
             </CollapsibleSection>
 
             {/* 4. Grid overlay protection (NEW) */}

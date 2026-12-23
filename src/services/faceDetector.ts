@@ -1,5 +1,7 @@
 import { FaceDetector, FilesetResolver } from '@mediapipe/tasks-vision';
 import type { DetectedFacePoint, DetectedFaceZone } from '../types/studio';
+import { zoneFromMesh } from '../utils/faceMeshZone';
+import { meshCandidates } from './faceMeshLips';
 
 const WASM_BASE_PATH = '/mediapipe/wasm';
 const MODEL_ASSET_PATH = '/mediapipe/blaze_face_short_range.tflite';
@@ -8,6 +10,7 @@ const TILE_DETECT_EDGE = 384;
 const MIN_CONFIDENCE = 0.32;
 const EXTRA_PASS_CONFIDENCE = 0.5; // zoomed / rotated passes must be surer, to avoid false faces
 const CACHE_MAX_ENTRIES = 2000;
+const UNCONFIRMED_MIN_SCORE = 0.65; // kept even if Face Mesh cannot confirm it (profile, tiny)
 const MAX_TILT_RAD = 0.65; // ~37 deg safety clamp
 
 interface NativeFaceDetectorLike {
@@ -432,6 +435,42 @@ function runSerialized<T>(task: () => Promise<T>): Promise<T> {
 }
 
 /**
+ * Confirm candidates with Face Mesh: confirmed faces get exact position / tilt,
+ * weak unconfirmed ones (fabric, hands, toys...) are dropped.
+ */
+async function verifyWithFaceMesh(
+  source: CanvasImageSource,
+  srcW: number,
+  srcH: number,
+  candidates: DetectedFaceZone[]
+): Promise<DetectedFaceZone[]> {
+  if (candidates.length === 0) return candidates;
+  const meshes = await meshCandidates(source, srcW, srcH, candidates);
+  if (!meshes) return candidates;
+
+  const kept: DetectedFaceZone[] = [];
+  candidates.forEach((cand, i) => {
+    const points = meshes[i];
+    if (points) {
+      const zone = zoneFromMesh(points, srcW, srcH, Math.max(0.9, cand.score ?? 0));
+      // The mesh must be this face, not a neighbour that fell inside the crop
+      if (zoneCenterContained(zone, cand)) {
+        kept.push(zone);
+        return;
+      }
+    }
+    if ((cand.score ?? 0) >= UNCONFIRMED_MIN_SCORE) kept.push(cand);
+  });
+
+  // Never end up empty when the detector had a reasonably sure candidate
+  if (kept.length === 0) {
+    const best = [...candidates].sort((a, b) => (b.score ?? 0) - (a.score ?? 0))[0];
+    if ((best.score ?? 0) >= EXTRA_PASS_CONFIDENCE) kept.push(best);
+  }
+  return kept;
+}
+
+/**
  * Multi-pass adaptive offline face detection directly from an already-decoded image/bitmap.
  * Pass 1: 512px full-frame (ultra-fast for normal portraits).
  * Pass 2: 2x2 overlapping tiles (group shots / distant faces) + lighting boost if dark/backlit.
@@ -572,7 +611,13 @@ export async function detectFacesFromDrawable(
       }
     }
 
-    const merged = rankFacesByProminence(mergeOverlappingFaces(collected));
+    const checked = await verifyWithFaceMesh(
+      source,
+      srcW,
+      srcH,
+      mergeOverlappingFaces(collected)
+    );
+    const merged = rankFacesByProminence(mergeOverlappingFaces(checked));
     cacheSet(cacheKey, merged);
     return merged;
   });

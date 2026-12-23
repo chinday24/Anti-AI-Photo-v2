@@ -26,6 +26,7 @@ export const DEFAULT_WATERMARK: WatermarkConfig = {
   uppercase: true,
   fontWeight: 'bold',
   letterSpacing: 3,
+  crossEnabled: true,
   gridEnabled: false,
   gridStyle: 'diagonal',
   gridSpacing: 64,

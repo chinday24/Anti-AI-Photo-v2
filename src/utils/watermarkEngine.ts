@@ -1095,7 +1095,7 @@ export async function renderProtectedCanvas(
       targetCtx.restore();
     };
 
-    if (showText || showLogo) {
+    if (wm.crossEnabled !== false && (showText || showLogo)) {
       if (wm.pattern === 'tile') {
         layer(wm.angle, 1, false, 1);
       } else if (wm.pattern === 'stagger') {
