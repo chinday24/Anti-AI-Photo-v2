@@ -258,7 +258,7 @@ export function CanvasStage({
           </span>
           <span aria-hidden="true">·</span>
           <span className="font-mono font-semibold text-[#E5A93B] tabular-nums">
-            {photo.code}
+            {getOriginalPhotoCode(photo.name, photo.code)}
           </span>
           <span aria-hidden="true" className="hidden sm:inline">
             ·

@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import type { PhotoItem } from '../types/studio';
 import { Thumbnail } from './Thumbnail';
+import { getOriginalPhotoCode } from '../utils/watermarkEngine';
 
 export interface IncomingPhotoFile {
   file?: File;
@@ -178,8 +179,11 @@ export function Filmstrip({
 
         <div className="px-2.5 py-2 space-y-0.5 text-[11px]">
           <div className="flex items-center justify-between gap-2">
-            <span className="font-mono font-medium text-[#E4E4E7] tabular-nums">
-              {photo.code}
+            <span
+              className="font-mono font-medium text-[#E4E4E7] tabular-nums truncate min-w-0"
+              title={photo.name}
+            >
+              {getOriginalPhotoCode(photo.name, photo.code)}
             </span>
             <span className="font-mono text-[#71717A] tabular-nums truncate">
               {photo.width > 0 && photo.height > 0
