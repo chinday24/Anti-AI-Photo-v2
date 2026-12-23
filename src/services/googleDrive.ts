@@ -1,5 +1,11 @@
 import type { PhotoItem, ProtectionConfig, WatermarkConfig } from '../types/studio';
-import { buildExportFileName, exportPhotoBlob } from '../utils/watermarkEngine';
+import { buildExportFileName, clearImageCaches, exportPhotoBlob } from '../utils/watermarkEngine';
+import {
+  classifyExportError,
+  diagnoseRenderError,
+  isTransientKind,
+  type ExportTracker,
+} from '../utils/exportRetry';
 
 import firebaseConfig from '../../firebase-applet-config.json';
 
@@ -176,6 +182,56 @@ async function handleDriveResponse<T>(res: Response): Promise<T> {
     return {} as T;
   }
   return (await res.json()) as T;
+}
+
+export interface DriveStorageQuota {
+  /** null = unlimited plan */
+  limit: number | null;
+  /** Everything counted by Google: Drive + Gmail + Photos */
+  usage: number;
+  trash: number;
+}
+
+export async function fetchDriveStorageQuota(accessToken: string): Promise<DriveStorageQuota> {
+  const res = await fetch('https://www.googleapis.com/drive/v3/about?fields=storageQuota', {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  const { storageQuota: q } = await handleDriveResponse<{
+    storageQuota?: { limit?: string; usage?: string; usageInDriveTrash?: string };
+  }>(res);
+  if (!q) throw new Error('Google Drive không trả về thông tin dung lượng.');
+  return {
+    limit: q.limit ? Number(q.limit) : null,
+    usage: Number(q.usage) || 0,
+    trash: Number(q.usageInDriveTrash) || 0,
+  };
+}
+
+/**
+ * Reserve file ids up front. Uploading twice with the same id cannot create a
+ * second file: Drive answers 409 when the first upload did arrive.
+ */
+async function reserveDriveFileIds(
+  getToken: () => Promise<string | null>,
+  count: number,
+  abortSignal?: AbortSignal
+): Promise<string[]> {
+  const ids: string[] = [];
+  while (ids.length < count) {
+    const size = Math.min(1000, count - ids.length);
+    const chunk = await withDriveRetry(async () => {
+      const token = await getToken();
+      if (!token) throw new DriveAuthError();
+      const res = await fetch(
+        `https://www.googleapis.com/drive/v3/files/generateIds?count=${size}&space=drive`,
+        { headers: { Authorization: `Bearer ${token}` }, signal: abortSignal }
+      );
+      return handleDriveResponse<{ ids?: string[] }>(res);
+    }, abortSignal);
+    if (!chunk.ids?.length) break;
+    ids.push(...chunk.ids);
+  }
+  return ids;
 }
 
 function escapeDriveQueryValue(value: string): string {
@@ -500,7 +556,8 @@ export async function uploadProtectedImage(
   fileName: string,
   blob: Blob,
   lockDownloadAndPrint: boolean,
-  origin?: { code?: string; originalName?: string }
+  origin?: { code?: string; originalName?: string },
+  fileId?: string
 ): Promise<{ id: string; name: string; webViewLink?: string }> {
   // Remember the internal code + the real original file name on the Drive file
   // itself so the gallery can show them after reload / folder switch, even when
@@ -519,6 +576,9 @@ export async function uploadProtectedImage(
   };
   if (Object.keys(appProperties).length > 0) {
     metadata.appProperties = appProperties;
+  }
+  if (fileId) {
+    metadata.id = fileId;
   }
 
   const form = new FormData();
@@ -564,7 +624,8 @@ function isRetryableDriveError(err: unknown): boolean {
 async function withDriveRetry<T>(
   task: () => Promise<T>,
   abortSignal?: AbortSignal,
-  maxRetries = 4
+  maxRetries = 4,
+  onRetry?: () => void
 ): Promise<T> {
   let attempt = 0;
   while (true) {
@@ -580,6 +641,7 @@ async function withDriveRetry<T>(
       const delayMs = Math.min(8000, 500 * Math.pow(2, attempt)) + Math.random() * 250;
       await sleep(delayMs);
       attempt += 1;
+      onRetry?.();
     }
   }
 }
@@ -679,6 +741,7 @@ async function runConcurrentBatchUpload(options: {
   skipWatermark?: boolean;
   abortSignal?: AbortSignal;
   onProgress?: (progress: DriveExportProgress) => void;
+  tracker?: ExportTracker;
 }): Promise<{
   uploadedCount: number;
   failedCount: number;
@@ -698,6 +761,7 @@ async function runConcurrentBatchUpload(options: {
     skipWatermark = false,
     abortSignal,
     onProgress,
+    tracker,
   } = options;
 
   const resolveToken = async () => {
@@ -715,6 +779,14 @@ async function runConcurrentBatchUpload(options: {
   let completed = 0;
   let uploadedCount = 0;
   let authFatalError: DriveAuthError | null = null;
+  // Tracked runs also stop early when Drive is full: every next photo would fail too
+  let fatalError: unknown = null;
+  const settled = new Set<string>();
+  const failPhoto = (photo: PhotoItem, err: unknown) => {
+    settled.add(photo.id);
+    failedFiles.push(`${photo.code} (${photo.name})`);
+    tracker?.emit({ id: photo.id, type: 'failed', ...classifyExportError(err) });
+  };
   let lastReportTs = 0;
   const startedAt = Date.now();
 
@@ -742,16 +814,38 @@ async function runConcurrentBatchUpload(options: {
     });
   };
 
+  if (tracker) {
+    const need = photos.filter((p) => !tracker.item(p.id)?.driveFileId);
+    try {
+      const ids = await reserveDriveFileIds(resolveToken, need.length, abortSignal);
+      need.forEach((p, i) => {
+        if (ids[i]) tracker.emit({ id: p.id, type: 'meta', driveFileId: ids[i] });
+      });
+    } catch (err) {
+      // Nothing was uploaded yet, so stopping here is safe. If Drive only refuses
+      // to reserve ids, go on without them (and without automatic re-sending).
+      const refused = err instanceof DriveApiError && !isTransientKind(classifyExportError(err).kind);
+      if (!refused && !abortSignal?.aborted) fatalError = err;
+    }
+  }
+
   const worker = async () => {
     while (true) {
-      if (abortSignal?.aborted || authFatalError) return;
+      if (abortSignal?.aborted || authFatalError || fatalError) return;
       const idx = nextIndex++;
       if (idx >= photos.length) return;
 
       const photo = photos[idx];
       const subPath = photo.relativeFolder?.trim() || '';
+      const budget = tracker ? Math.max(1, tracker.budget(photo.id)) : 1;
+      let used = 1;
+      const countRetry = () => {
+        used += 1;
+        tracker?.emit({ id: photo.id, type: 'attempt' });
+      };
 
       try {
+        tracker?.emit({ id: photo.id, type: 'attempt' });
         const targetFolderId = subPath
           ? await ensureSubfolderPath(
               resolveToken,
@@ -762,36 +856,61 @@ async function runConcurrentBatchUpload(options: {
             )
           : rootFolderId;
 
-        if (abortSignal?.aborted || authFatalError) return;
+        if (abortSignal?.aborted || authFatalError || fatalError) {
+          tracker?.emit({ id: photo.id, type: 'released' });
+          return;
+        }
 
-        const { blob, ext } = await exportPhotoBlob(photo, watermark, protection, {
-          skipWatermark,
+        const render = () =>
+          exportPhotoBlob(photo, watermark, protection, { skipWatermark }).catch(async (err) => {
+            throw await diagnoseRenderError(photo.src, err);
+          });
+        const { blob, ext } = await render().catch((err) => {
+          if (used >= budget || !isTransientKind(classifyExportError(err).kind)) throw err;
+          countRetry();
+          return render();
         });
         const fileName = buildExportFileName(photo, ext, {
           preserveOriginalName: preserveOriginalNames,
         });
 
+        const fileId = tracker?.item(photo.id)?.driveFileId;
+        const maxRetries = tracker ? (fileId ? budget - used : 0) : undefined;
         await withDriveRetry(async () => {
           const token = await resolveToken();
           if (!token) throw new DriveAuthError();
-          await uploadProtectedImage(
-            token,
-            targetFolderId,
-            fileName,
-            blob,
-            lockViewerDownload,
-            { code: photo.code, originalName: photo.name }
-          );
-        }, abortSignal);
+          try {
+            await uploadProtectedImage(
+              token,
+              targetFolderId,
+              fileName,
+              blob,
+              lockViewerDownload,
+              { code: photo.code, originalName: photo.name },
+              fileId
+            );
+          } catch (err) {
+            // This id already exists: an earlier try did reach Drive
+            if (fileId && err instanceof DriveApiError && err.status === 409) return;
+            throw err;
+          }
+        }, abortSignal, maxRetries, countRetry);
 
         uploadedCount += 1;
+        settled.add(photo.id);
+        tracker?.emit({ id: photo.id, type: 'success' });
       } catch (err) {
-        if (abortSignal?.aborted) return;
-        if (err instanceof DriveAuthError) {
-          authFatalError = err;
+        if (abortSignal?.aborted) {
+          tracker?.emit({ id: photo.id, type: 'released' });
           return;
         }
-        failedFiles.push(`${photo.code} (${photo.name})`);
+        if (err instanceof DriveAuthError) {
+          authFatalError = err;
+          if (tracker) failPhoto(photo, err);
+          return;
+        }
+        failPhoto(photo, err);
+        if (tracker && classifyExportError(err).kind === 'quota') fatalError = err;
       } finally {
         completed += 1;
         report(
@@ -805,7 +924,16 @@ async function runConcurrentBatchUpload(options: {
 
   await Promise.all(Array.from({ length: workerCount }, () => worker()));
 
-  if (authFatalError) {
+  if (tracker) {
+    // Keep what was uploaded; photos never reached can be retried later
+    const stopError = authFatalError ?? fatalError;
+    if (stopError) {
+      for (const photo of photos) {
+        if (!settled.has(photo.id)) failPhoto(photo, stopError);
+      }
+    }
+    clearImageCaches();
+  } else if (authFatalError) {
     throw authFatalError;
   }
 
@@ -841,6 +969,8 @@ export async function exportAlbumToDrive(options: {
   skipWatermark?: boolean;
   abortSignal?: AbortSignal;
   onProgress?: (progress: DriveExportProgress) => void;
+  tracker?: ExportTracker;
+  onAlbumReady?: (album: DriveTargetFolder) => void;
 }): Promise<DriveAlbumItem> {
   const {
     accessToken,
@@ -910,8 +1040,14 @@ export async function exportAlbumToDrive(options: {
       locationPath,
     }
   );
+  options.onAlbumReady?.({
+    id: folder.id,
+    name: folder.name,
+    webViewLink: folder.webViewLink,
+  });
 
   const batchResult = await runConcurrentBatchUpload({
+    tracker: options.tracker,
     initialToken: accessToken,
     getToken,
     rootFolderId: folder.id,
@@ -1295,10 +1431,14 @@ export async function uploadBatchIntoExistingFolder(options: {
   lockViewerDownload: boolean;
   concurrency?: number;
   preserveOriginalNames?: boolean;
+  skipWatermark?: boolean;
   abortSignal?: AbortSignal;
   onProgress?: (progress: DriveExportProgress) => void;
+  tracker?: ExportTracker;
 }): Promise<number> {
   const result = await runConcurrentBatchUpload({
+    tracker: options.tracker,
+    skipWatermark: options.skipWatermark,
     initialToken: options.accessToken,
     getToken: options.getToken,
     rootFolderId: options.folderId,

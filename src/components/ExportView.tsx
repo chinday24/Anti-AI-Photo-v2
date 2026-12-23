@@ -33,7 +33,10 @@ import type {
   SavedGoogleAccount,
 } from '../services/googleAuth';
 import { ANTI_AI_LEVEL_CONFIG } from '../data/presets';
+import { DriveStorageCard } from './DriveStorageCard';
 import { ExportPreviewCard } from './ExportPreviewCard';
+import { ExportResultPanel } from './ExportResultPanel';
+import type { ExportJob } from '../utils/exportRetry';
 import { ResizeControls } from './ResizeControls';
 import {
   formatBytes,
@@ -49,6 +52,7 @@ import type {
 import type {
   DriveAlbumItem,
   DriveExportProgress,
+  DriveStorageQuota,
   DriveTargetFolder,
 } from '../services/googleDrive';
 
@@ -93,6 +97,13 @@ interface ExportViewProps {
   onChangeLockViewerDownload: (value: boolean) => void;
   onExportToDrive: () => void;
   onCancelExport: () => void;
+  exportJob: ExportJob | null;
+  onRetryFailed: (ids?: string[]) => void;
+  onDismissResult: () => void;
+  driveQuota: DriveStorageQuota | null;
+  driveQuotaLoading: boolean;
+  driveQuotaError: string | null;
+  onRefreshQuota: () => void;
   onRefreshHistory: () => void;
   onDeleteAlbum: (album: DriveAlbumItem) => Promise<void>;
   onDeleteAllAlbums: () => Promise<void>;
@@ -158,6 +169,13 @@ export function ExportView({
   onChangeLockViewerDownload,
   onExportToDrive,
   onCancelExport,
+  exportJob,
+  onRetryFailed,
+  onDismissResult,
+  driveQuota,
+  driveQuotaLoading,
+  driveQuotaError,
+  onRefreshQuota,
   onRefreshHistory,
   onDeleteAlbum,
   onDeleteAllAlbums,
@@ -972,6 +990,16 @@ export function ExportView({
                 </p>
               </div>
 
+              {driveConnected && (
+                <DriveStorageCard
+                  quota={driveQuota}
+                  loading={driveQuotaLoading}
+                  error={driveQuotaError}
+                  selectedBytes={totalOriginalBytes}
+                  onRefresh={onRefreshQuota}
+                />
+              )}
+
               {driveProgress && (
                 <div className="rounded-lg bg-[#0D0D10] border border-[#E5A93B]/30 p-3.5 space-y-2.5">
                   <div className="flex items-baseline justify-between gap-2">
@@ -1168,6 +1196,15 @@ export function ExportView({
                 )}
               </div>
             </div>
+
+            {exportJob && (!exportJob.running || exportJob.retryRuns > 0) && (
+              <ExportResultPanel
+                job={exportJob}
+                disabled={isBusy}
+                onRetry={onRetryFailed}
+                onDismiss={onDismissResult}
+              />
+            )}
 
             {/* Latest created Drive Link Card */}
             {latestDriveAlbum && (

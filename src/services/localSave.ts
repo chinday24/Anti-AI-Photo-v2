@@ -6,11 +6,24 @@ import {
   exportPhotoBlob,
   inferFormatFromFileName,
 } from '../utils/watermarkEngine';
-import { planExportPaths, resolveFolderName, type ExportNamingConfig } from '../utils/exportNaming';
+import {
+  planExportPaths,
+  resolveFolderName,
+  type ExportNamingConfig,
+  type PlannedExportPath,
+} from '../utils/exportNaming';
+import {
+  classifyExportError,
+  diagnoseRenderError,
+  isTransientKind,
+  type ExportErrorKind,
+  type ExportTracker,
+} from '../utils/exportRetry';
 
 interface WritableStreamLike {
   write: (data: Blob | Uint8Array | ArrayBuffer) => Promise<void>;
   close: () => Promise<void>;
+  abort?: () => Promise<void>;
 }
 
 interface FileHandleLike {
@@ -34,6 +47,7 @@ interface DirHandleLike {
     name: string,
     options?: { create?: boolean }
   ) => Promise<FileHandleLike>;
+  removeEntry?: (name: string) => Promise<void>;
   queryPermission?: (desc?: { mode?: 'read' | 'readwrite' }) => Promise<PermissionState>;
   requestPermission?: (desc?: { mode?: 'read' | 'readwrite' }) => Promise<PermissionState>;
 }
@@ -66,7 +80,21 @@ export interface LocalSaveResult {
   targetPath?: string;
   durationSec: number;
   mode: 'overwrite' | 'copy_to_folder' | 'zip';
+  /** Where the files went; pass it back to retry into the same folder. */
+  target?: LocalSaveTarget;
 }
+
+export interface LocalSaveTarget {
+  name: string;
+  electronRoot: string | null;
+  browserRoot: DirHandleLike | null;
+}
+
+type SaveOutcome =
+  | { state: 'saved'; path: string }
+  | { state: 'skipped'; label: string; kind: ExportErrorKind; message: string }
+  | { state: 'failed'; label: string; error: unknown }
+  | { state: 'aborted' };
 
 export interface PickedFolderEntry {
   file?: File;
@@ -349,8 +377,14 @@ export async function exportPhotosLocally(options: {
   albumTitle?: string;
   abortSignal?: AbortSignal;
   onProgress?: (progress: LocalSaveProgress) => void;
+  /** Records per-photo state and allows automatic retry of temporary errors. */
+  tracker?: ExportTracker;
+  /** Reuse this folder instead of asking again. */
+  target?: LocalSaveTarget;
 }): Promise<LocalSaveResult> {
   const {
+    tracker,
+    target,
     photos,
     watermark,
     protection,
@@ -383,7 +417,16 @@ export async function exportPhotosLocally(options: {
   const firstLinkedElectronRoot =
     photos.map((p) => electronMetaMap.get(p.id)?.rootDir).find(Boolean) ?? null;
 
-  if (hasElectronWrite) {
+  if (target?.electronRoot && hasElectronWrite) {
+    electronTargetRoot = target.electronRoot;
+    targetName = target.name;
+  } else if (target?.browserRoot && !hasElectronWrite) {
+    if (!(await ensureDirPermission(target.browserRoot, 'readwrite'))) {
+      throw new Error('Không có quyền ghi vào thư mục đã chọn.');
+    }
+    browserTargetRoot = target.browserRoot;
+    targetName = target.name;
+  } else if (hasElectronWrite) {
     if (isOverwrite && (lastElectronRootDir || firstLinkedElectronRoot)) {
       // Overwrite = write straight back into the folder that was opened, keeping
       // its exact sub-folder structure. Never ask for another folder here.
@@ -460,6 +503,10 @@ export async function exportPhotosLocally(options: {
     if (existing) return existing;
     const promise = resolveDirPath(root, relFolder, create);
     dirPromiseCache.set(key, promise);
+    // Do not remember a failed lookup, so a retry can succeed
+    void promise.then((dir) => {
+      if (!dir) dirPromiseCache.delete(key);
+    });
     return promise;
   };
 
@@ -494,6 +541,144 @@ export async function exportPhotosLocally(options: {
 
   report('Đang chuẩn bị lưu file tại máy tính...', true);
 
+  // Names are fixed by the first run; a retry reads them back from the tracker.
+  const planned = photos.map((p, i) => tracker?.item(p.id)?.plan ?? plan?.[i] ?? null);
+  if (tracker) {
+    photos.forEach((p, i) => {
+      const item = planned[i];
+      if (item) tracker.emit({ id: p.id, type: 'meta', plan: item });
+    });
+  }
+
+  const saveOnce = async (
+    photo: PhotoItem,
+    plannedPath: PlannedExportPath | null,
+    subPath: string
+  ): Promise<SaveOutcome> => {
+    const inFolder = (name: string) => (subPath ? `${subPath}/${name}` : name);
+    const overrideFormat = effectiveKeepExt
+      ? inferFormatFromFileName(photo.name)
+      : undefined;
+    let undoNewFile: (() => Promise<void>) | null = null;
+
+    try {
+      const { blob, ext } = await exportPhotoBlob(photo, watermark, protection, {
+        overrideFormat,
+        skipWatermark,
+      }).catch(async (err) => {
+        throw await diagnoseRenderError(photo.src, err);
+      });
+      let fileName = buildExportFileName(photo, ext, {
+        preserveOriginalName: effectivePreserveName,
+        keepOriginalExt: effectiveKeepExt,
+      });
+      if (plannedPath) {
+        const outExt = fileName.match(/\.([^.\\/]+)$/)?.[1] ?? ext;
+        fileName = `${plannedPath.baseName}.${outExt}`;
+      }
+
+      if (abortSignal?.aborted) return { state: 'aborted' };
+
+      // Custom naming never replaces a file; a retry never replaces a good result
+      const noReplace =
+        Boolean(plannedPath) ||
+        (!isOverwrite && Boolean(tracker?.isProtectedPath(inFolder(fileName))));
+
+      if (hasElectronWrite && window.antiAiDesktop?.writeLocalImage) {
+        const meta = electronMetaMap.get(photo.id);
+        const rootDir =
+          isOverwrite && meta ? meta.rootDir : electronTargetRoot!;
+        const relFolder = isOverwrite && meta ? meta.relativeFolder : subPath;
+        const outName = isOverwrite && meta ? meta.name : fileName;
+        const ab = await blob.arrayBuffer();
+        const res = await window.antiAiDesktop.writeLocalImage({
+          rootDir,
+          relativeFolder: relFolder,
+          fileName: outName,
+          bytes: new Uint8Array(ab),
+          // Linked photo: must replace its exact original file.
+          // Photo added another way: write into the opened folder, same sub-folders.
+          overwriteOnly: isOverwrite && Boolean(meta),
+          noReplace,
+        });
+        if (res.ok) {
+          const written = res.writtenPath?.split(/[\\/]/).pop();
+          return { state: 'saved', path: inFolder(written || outName) };
+        }
+        if (res.skipped) {
+          return {
+            state: 'skipped',
+            label: inFolder(outName),
+            kind: 'source_missing',
+            message: 'Không tìm thấy file ảnh gốc để lưu đè',
+          };
+        }
+        return { state: 'failed', label: inFolder(outName), error: res.error ?? '' };
+      }
+
+      // Chrome / Edge File System Access API
+      let handle: FileHandleLike | null = null;
+      if (isOverwrite && fileHandleMap.has(photo.id)) {
+        handle = fileHandleMap.get(photo.id) ?? null;
+      } else if (browserTargetRoot) {
+        // Write into the opened folder, re-creating the same sub-folders
+        const targetDir = await getCachedDir(browserTargetRoot, subPath, true);
+        if (!targetDir) {
+          return {
+            state: 'skipped',
+            label: inFolder(fileName),
+            kind: 'permission',
+            message: 'Không tạo được thư mục đích',
+          };
+        }
+        try {
+          if (noReplace) {
+            // Never overwrite a file that already exists on disk
+            fileName = await uniqueNameOnDisk(targetDir, fileName);
+          }
+          const existed = await targetDir
+            .getFileHandle(fileName, { create: false })
+            .then(() => true, () => false);
+          handle = await targetDir.getFileHandle(fileName, { create: true });
+          if (!existed) {
+            // The browser creates an empty file first: drop it if writing fails
+            const newName = fileName;
+            undoNewFile = async () => {
+              await targetDir.removeEntry?.(newName).catch(() => undefined);
+            };
+          }
+        } catch {
+          return {
+            state: 'skipped',
+            label: inFolder(fileName),
+            kind: 'permission',
+            message: 'Không tạo được file trong thư mục đích',
+          };
+        }
+      }
+      if (!handle) {
+        return { state: 'failed', label: inFolder(photo.name), error: 'ENOENT' };
+      }
+
+      const writable = await handle.createWritable();
+      try {
+        await writable.write(blob);
+        await writable.close();
+      } catch (err) {
+        await writable.abort?.().catch(() => undefined);
+        throw err;
+      }
+      undoNewFile = null;
+      return { state: 'saved', path: inFolder(fileName) };
+    } catch (err) {
+      if (abortSignal?.aborted) return { state: 'aborted' };
+      console.error('Local save failed for', photo.name, err);
+      return { state: 'failed', label: inFolder(photo.name), error: err };
+    } finally {
+      await undoNewFile?.();
+    }
+  };
+
   const worker = async () => {
     while (true) {
       if (abortSignal?.aborted) return;
@@ -501,90 +686,41 @@ export async function exportPhotosLocally(options: {
       if (idx >= photos.length) return;
 
       const photo = photos[idx];
-      const planned = plan ? plan[idx] : null;
-      const subPath = planned ? planned.folder : photo.relativeFolder?.trim() || '';
-      const overrideFormat = effectiveKeepExt
-        ? inferFormatFromFileName(photo.name)
-        : undefined;
+      const plannedPath = planned[idx];
+      const subPath = plannedPath ? plannedPath.folder : photo.relativeFolder?.trim() || '';
 
       try {
-        const { blob, ext } = await exportPhotoBlob(photo, watermark, protection, {
-          overrideFormat,
-          skipWatermark,
-        });
-        let fileName = buildExportFileName(photo, ext, {
-          preserveOriginalName: effectivePreserveName,
-          keepOriginalExt: effectiveKeepExt,
-        });
-        if (planned) {
-          const outExt = fileName.match(/\.([^.\\/]+)$/)?.[1] ?? ext;
-          fileName = `${planned.baseName}.${outExt}`;
+        const budget = tracker ? Math.max(1, tracker.budget(photo.id)) : 1;
+        let outcome: SaveOutcome;
+        for (let n = 1; ; n += 1) {
+          tracker?.emit({ id: photo.id, type: 'attempt' });
+          outcome = await saveOnce(photo, plannedPath, subPath);
+          if (
+            outcome.state !== 'failed' ||
+            n >= budget ||
+            !isTransientKind(classifyExportError(outcome.error).kind)
+          ) {
+            break;
+          }
+          await new Promise<void>((r) => window.setTimeout(r, 700));
+          if (abortSignal?.aborted) break;
         }
 
-        if (abortSignal?.aborted) return;
-
-        if (hasElectronWrite && window.antiAiDesktop?.writeLocalImage) {
-          const meta = electronMetaMap.get(photo.id);
-          const rootDir =
-            isOverwrite && meta ? meta.rootDir : electronTargetRoot!;
-          const relFolder = isOverwrite && meta ? meta.relativeFolder : subPath;
-          const outName = isOverwrite && meta ? meta.name : fileName;
-          const ab = await blob.arrayBuffer();
-          const res = await window.antiAiDesktop.writeLocalImage({
-            rootDir,
-            relativeFolder: relFolder,
-            fileName: outName,
-            bytes: new Uint8Array(ab),
-            // Linked photo: must replace its exact original file.
-            // Photo added another way: write into the opened folder, same sub-folders.
-            overwriteOnly: isOverwrite && Boolean(meta),
-            noReplace: Boolean(planned),
-          });
-          if (res.ok) {
-            savedCount += 1;
-          } else if (res.skipped) {
-            skippedFiles.push(subPath ? `${subPath}/${outName}` : outName);
-          } else {
-            failedFiles.push(subPath ? `${subPath}/${outName}` : outName);
-            failedIds.push(photo.id);
-          }
+        if (outcome.state === 'aborted') {
+          tracker?.emit({ id: photo.id, type: 'released' });
+          return;
+        }
+        if (outcome.state === 'saved') {
+          savedCount += 1;
+          tracker?.emit({ id: photo.id, type: 'success', outPath: outcome.path });
+        } else if (outcome.state === 'skipped') {
+          skippedFiles.push(outcome.label);
+          tracker?.emit({ id: photo.id, type: 'failed', kind: outcome.kind, message: outcome.message });
         } else {
-          // Chrome / Edge File System Access API
-          let handle: FileHandleLike | null = null;
-          if (isOverwrite && fileHandleMap.has(photo.id)) {
-            handle = fileHandleMap.get(photo.id) ?? null;
-          } else if (browserTargetRoot) {
-            // Write into the opened folder, re-creating the same sub-folders
-            const targetDir = await getCachedDir(browserTargetRoot, subPath, true);
-            if (!targetDir) {
-              skippedFiles.push(subPath ? `${subPath}/${fileName}` : fileName);
-            } else {
-              try {
-                if (planned) {
-                  // Custom naming: never overwrite a file that already exists on disk
-                  fileName = await uniqueNameOnDisk(targetDir, fileName);
-                }
-                handle = await targetDir.getFileHandle(fileName, {
-                  create: true,
-                });
-              } catch {
-                skippedFiles.push(subPath ? `${subPath}/${fileName}` : fileName);
-              }
-            }
-          }
-
-          if (handle) {
-            const writable = await handle.createWritable();
-            await writable.write(blob);
-            await writable.close();
-            savedCount += 1;
-          }
+          failedFiles.push(outcome.label);
+          failedIds.push(photo.id);
+          tracker?.emit({ id: photo.id, type: 'failed', ...classifyExportError(outcome.error) });
         }
-      } catch (err) {
-        if (abortSignal?.aborted) return;
-        console.error('Local save failed for', photo.name, err);
-        failedFiles.push(subPath ? `${subPath}/${photo.name}` : photo.name);
-        failedIds.push(photo.id);
       } finally {
         completed += 1;
         report(
@@ -600,7 +736,7 @@ export async function exportPhotosLocally(options: {
     await Promise.all(Array.from({ length: workerCount }, () => worker()));
   } finally {
     dirPromiseCache.clear();
-    if (photos.length >= 40) {
+    if (tracker || photos.length >= 40) {
       clearImageCaches();
     }
   }
@@ -626,6 +762,7 @@ export async function exportPhotosLocally(options: {
     targetPath: electronTargetRoot ?? undefined,
     durationSec,
     mode,
+    target: { name: targetName, electronRoot: electronTargetRoot, browserRoot: browserTargetRoot },
   };
 }
 
@@ -641,8 +778,13 @@ export async function exportPhotosToZip(options: {
   albumTitle?: string;
   abortSignal?: AbortSignal;
   onProgress?: (progress: LocalSaveProgress) => void;
+  tracker?: ExportTracker;
+  /** Added to the ZIP file name, e.g. for a ZIP that holds only retried photos. */
+  zipNameSuffix?: string;
 }): Promise<LocalSaveResult> {
   const {
+    tracker,
+    zipNameSuffix = '',
     photos,
     watermark,
     protection,
@@ -671,6 +813,8 @@ export async function exportPhotosToZip(options: {
 
   const failedFiles: string[] = [];
   const failedIds: string[] = [];
+  // Photos inside the ZIP count as done only once the ZIP itself exists
+  const packed: Array<{ id: string; path: string }> = [];
   let savedCount = 0;
   const startedAt = Date.now();
   let lastReportTs = 0;
@@ -679,7 +823,8 @@ export async function exportPhotosToZip(options: {
     for (let i = 0; i < photos.length; i++) {
       if (abortSignal?.aborted) break;
       const photo = photos[i];
-      const planned = plan ? plan[i] : null;
+      const planned = tracker?.item(photo.id)?.plan ?? plan?.[i] ?? null;
+      if (planned) tracker?.emit({ id: photo.id, type: 'meta', plan: planned });
       const subPath = planned
         ? planned.folder
         : (photo.relativeFolder || '')
@@ -692,9 +837,21 @@ export async function exportPhotosToZip(options: {
         const overrideFormat = keepOriginalExt
           ? inferFormatFromFileName(photo.name)
           : undefined;
-        const { blob, ext } = await exportPhotoBlob(photo, watermark, protection, {
-          overrideFormat,
-          skipWatermark,
+        const render = async () => {
+          tracker?.emit({ id: photo.id, type: 'attempt' });
+          try {
+            return await exportPhotoBlob(photo, watermark, protection, {
+              overrideFormat,
+              skipWatermark,
+            });
+          } catch (err) {
+            throw await diagnoseRenderError(photo.src, err);
+          }
+        };
+        const budget = tracker ? tracker.budget(photo.id) : 1;
+        const { blob, ext } = await render().catch((err) => {
+          if (budget < 2 || abortSignal?.aborted || !isTransientKind(classifyExportError(err).kind)) throw err;
+          return render();
         });
         let fileName = buildExportFileName(photo, ext, {
           preserveOriginalName,
@@ -706,8 +863,10 @@ export async function exportPhotosToZip(options: {
         }
         const zipPath = [namedRoot ? '' : cleanRoot, subPath, fileName].filter(Boolean).join('/');
         zip.file(zipPath, blob);
+        packed.push({ id: photo.id, path: zipPath });
         savedCount += 1;
-      } catch {
+      } catch (err) {
+        tracker?.emit({ id: photo.id, type: 'failed', ...classifyExportError(err) });
         failedFiles.push(subPath ? `${subPath}/${photo.name}` : photo.name);
         failedIds.push(photo.id);
       }
@@ -737,6 +896,7 @@ export async function exportPhotosToZip(options: {
     }
 
     if (abortSignal?.aborted) {
+      for (const p of packed) tracker?.emit({ id: p.id, type: 'released' });
       return {
         savedCount,
         failedCount: failedFiles.length,
@@ -759,21 +919,32 @@ export async function exportPhotosToZip(options: {
       skippedCount: 0,
     });
 
-    const zipBlob = await zip.generateAsync({
-      type: 'blob',
-      compression: 'STORE',
-      streamFiles: true,
-    });
     const defaultZipName = skipWatermark ? 'anh-da-chinh-sua' : 'anh-dong-dau';
-    const zipName = `${cleanRoot || defaultZipName}.zip`;
-    const url = URL.createObjectURL(zipBlob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = zipName;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+    const zipName = `${cleanRoot || defaultZipName}${zipNameSuffix}.zip`;
+    // Every photo failed: do not hand out an empty ZIP
+    if (packed.length > 0) {
+      const zipBlob = await zip
+        .generateAsync({
+          type: 'blob',
+          compression: 'STORE',
+          streamFiles: true,
+        })
+        .catch((err) => {
+          for (const p of packed) {
+            tracker?.emit({ id: p.id, type: 'failed', kind: 'memory', message: 'Không tạo được file ZIP' });
+          }
+          throw err;
+        });
+      const url = URL.createObjectURL(zipBlob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = zipName;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+      for (const p of packed) tracker?.emit({ id: p.id, type: 'success', outPath: p.path });
+    }
 
     return {
       savedCount,
@@ -788,7 +959,7 @@ export async function exportPhotosToZip(options: {
       mode: 'zip',
     };
   } finally {
-    if (photos.length >= 40) {
+    if (tracker || photos.length >= 40) {
       clearImageCaches();
     }
   }

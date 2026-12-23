@@ -3,7 +3,6 @@ import {
   AlertTriangle,
   ArrowLeft,
   Check,
-  CheckCircle2,
   ChevronDown,
   ChevronRight,
   Clock,
@@ -16,7 +15,6 @@ import {
   KeyRound,
   Layers,
   Lock,
-  RotateCcw,
   Search,
   ShieldCheck,
   Square,
@@ -24,6 +22,8 @@ import {
 } from 'lucide-react';
 import { ANTI_AI_LEVEL_CONFIG } from '../data/presets';
 import { ExportPreviewCard } from './ExportPreviewCard';
+import { ExportResultPanel } from './ExportResultPanel';
+import type { ExportJob } from '../utils/exportRetry';
 import { ResizeControls } from './ResizeControls';
 import { ExportNamingPanel } from './ExportNamingPanel';
 import { DEFAULT_EXPORT_NAMING, type ExportNamingConfig } from '../utils/exportNaming';
@@ -70,7 +70,9 @@ interface LocalSaveViewProps {
   }) => void;
   onCancelSave: () => void;
   onBackToStudio?: () => void;
-  onRetryFailed?: (failedIds: string[], mode: 'overwrite' | 'copy_to_folder') => void;
+  exportJob: ExportJob | null;
+  onRetryFailed: (ids?: string[]) => void;
+  onDismissResult: () => void;
   outputLocked?: boolean;
   lockReason?: string;
   onOpenLicenseModal?: () => void;
@@ -117,7 +119,9 @@ export function LocalSaveView({
   onDownloadZip,
   onCancelSave,
   onBackToStudio,
+  exportJob,
   onRetryFailed,
+  onDismissResult,
   outputLocked = false,
   lockReason,
   onOpenLicenseModal,
@@ -201,7 +205,6 @@ export function LocalSaveView({
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(() => new Set());
   const [expandAllGroups, setExpandAllGroups] = useState(false);
   const [visibleGroupLimit, setVisibleGroupLimit] = useState(INITIAL_GROUP_LIMIT);
-  const [showIssueDetails, setShowIssueDetails] = useState(false);
 
   const selectedPhotos = useMemo(
     () => photos.filter((p) => p.selectedForExport),
@@ -1118,109 +1121,16 @@ export function LocalSaveView({
               </div>
             </div>
 
-            {/* Enhanced Result Card */}
-            {lastResult && !isBusy && (
-              <div
-                className={`rounded-xl border p-5 space-y-3.5 ${
-                  lastResult.failedCount > 0 || lastResult.skippedCount > 0 || lastResult.cancelled
-                    ? 'bg-[#1A1610] border-[#E5A93B]/45'
-                    : 'bg-[#101A14] border-[#22C55E]/40'
-                }`}
-              >
-                <div className="flex items-start gap-2.5">
-                  {lastResult.failedCount > 0 ||
-                  lastResult.skippedCount > 0 ||
-                  lastResult.cancelled ? (
-                    <AlertTriangle className="w-4 h-4 text-[#E5A93B] shrink-0 mt-0.5" />
-                  ) : (
-                    <CheckCircle2 className="w-4 h-4 text-[#4ADE80] shrink-0 mt-0.5" />
-                  )}
-                  <div className="space-y-0.5 min-w-0">
-                    <div
-                      className={`text-sm font-semibold leading-snug ${
-                        lastResult.failedCount > 0 ||
-                        lastResult.skippedCount > 0 ||
-                        lastResult.cancelled
-                          ? 'text-[#F5E6C4]'
-                          : 'text-[#4ADE80]'
-                      }`}
-                    >
-                      {lastResult.cancelled
-                        ? `Đã dừng sớm — lưu được ${lastResult.savedCount.toLocaleString('vi-VN')} ảnh`
-                        : lastResult.mode === 'overwrite'
-                          ? `Đã lưu đè xong tại "${lastResult.targetName}"`
-                          : lastResult.mode === 'zip'
-                            ? `Đã tạo file "${lastResult.targetName}"`
-                            : `Đã lưu vào "${lastResult.targetName}"`}
-                    </div>
-                    <div className="text-[11px] font-mono text-[#A1A1AA] tabular-nums">
-                      Thời gian xử lý: {formatDurationVi(lastResult.durationSec)}
-                    </div>
-                  </div>
-                </div>
-
-                {/* Compact breakdown tiles */}
-                <div className="grid grid-cols-3 gap-2">
-                  <div className="rounded-lg bg-black/25 border border-white/[0.06] px-3 py-2 text-center">
-                    <div className="text-base font-bold font-mono tabular-nums text-[#4ADE80]">
-                      {lastResult.savedCount.toLocaleString('vi-VN')}
-                    </div>
-                    <div className="text-[10px] text-[#A1A1AA]">Đã lưu</div>
-                  </div>
-                  <div className="rounded-lg bg-black/25 border border-white/[0.06] px-3 py-2 text-center">
-                    <div className="text-base font-bold font-mono tabular-nums text-[#E5A93B]">
-                      {lastResult.skippedCount.toLocaleString('vi-VN')}
-                    </div>
-                    <div className="text-[10px] text-[#A1A1AA]">Bỏ qua</div>
-                  </div>
-                  <div className="rounded-lg bg-black/25 border border-white/[0.06] px-3 py-2 text-center">
-                    <div
-                      className={`text-base font-bold font-mono tabular-nums ${
-                        lastResult.failedCount > 0 ? 'text-red-400' : 'text-[#71717A]'
-                      }`}
-                    >
-                      {lastResult.failedCount.toLocaleString('vi-VN')}
-                    </div>
-                    <div className="text-[10px] text-[#A1A1AA]">Lỗi</div>
-                  </div>
-                </div>
-
-                {(lastResult.skippedCount > 0 || lastResult.failedCount > 0) && (
-                  <div className="space-y-2">
-                    <button
-                      type="button"
-                      onClick={() => setShowIssueDetails((v) => !v)}
-                      className="inline-flex items-center gap-1 text-[11px] font-medium text-[#E5A93B] hover:text-[#F0B84F] cursor-pointer"
-                    >
-                      {showIssueDetails ? (
-                        <ChevronDown className="w-3.5 h-3.5" />
-                      ) : (
-                        <ChevronRight className="w-3.5 h-3.5" />
-                      )}
-                      <span>
-                        {showIssueDetails ? 'Ẩn danh sách chi tiết' : 'Xem file bỏ qua / lỗi'}
-                      </span>
-                    </button>
-
-                    {showIssueDetails && (
-                      <div className="rounded-lg bg-black/35 border border-white/[0.08] p-2.5 max-h-[140px] overflow-y-auto studio-scroll space-y-1 text-[11px] font-mono">
-                        {lastResult.failedFiles.map((f, idx) => (
-                          <div key={`f-${idx}`} className="text-red-300 truncate">
-                            [Lỗi] {f}
-                          </div>
-                        ))}
-                        {lastResult.skippedFiles.map((f, idx) => (
-                          <div key={`s-${idx}`} className="text-[#E5A93B] truncate">
-                            [Bỏ qua] {f}
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                <div className="flex flex-wrap items-center gap-2">
-                  {sourceInfo.hasElectronBridge && lastResult.targetPath && (
+            {/* Result card: stays visible while failed photos are being retried */}
+            {exportJob && (!exportJob.running || exportJob.retryRuns > 0) && (
+              <ExportResultPanel
+                job={exportJob}
+                disabled={isBusy}
+                detail={lastResult ? formatDurationVi(lastResult.durationSec) : undefined}
+                onRetry={onRetryFailed}
+                onDismiss={onDismissResult}
+                actions={
+                  sourceInfo.hasElectronBridge && lastResult?.targetPath ? (
                     <button
                       type="button"
                       onClick={() =>
@@ -1231,28 +1141,9 @@ export function LocalSaveView({
                       <FolderOpen className="w-3.5 h-3.5 text-[#E5A93B]" />
                       <span>Mở thư mục</span>
                     </button>
-                  )}
-
-                  {onRetryFailed &&
-                    lastResult.mode !== 'zip' &&
-                    lastResult.failedIds &&
-                    lastResult.failedIds.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onRetryFailed(
-                            lastResult.failedIds,
-                            lastResult.mode as 'overwrite' | 'copy_to_folder'
-                          )
-                        }
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#E5A93B] hover:bg-[#F0B84F] text-[#0B0B0C] text-xs font-semibold transition-colors cursor-pointer"
-                      >
-                        <RotateCcw className="w-3.5 h-3.5" />
-                        <span>Thử lại {lastResult.failedIds.length} ảnh lỗi</span>
-                      </button>
-                    )}
-                </div>
-              </div>
+                  ) : undefined
+                }
+              />
             )}
           </div>
         </div>

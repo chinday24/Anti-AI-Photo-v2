@@ -12,9 +12,16 @@
 export const STORAGE_UI_PREFS_KEY = 'antiai_ui_prefs_v1';
 export const STORAGE_INSPECTOR_PREFS_KEY = 'antiai_inspector_prefs_v1';
 export const STORAGE_COLOR_PRESETS_KEY = 'antiai_color_presets_v1';
+/** Last export result per menu (states and reasons only, no image data) */
+export const EXPORT_JOB_KEYS = {
+  local: 'antiai_export_job_local_v1',
+  drive: 'antiai_export_job_drive_v1',
+} as const;
 
 const PERSISTED_SETTING_KEYS = new Set<string>([
   STORAGE_COLOR_PRESETS_KEY,
+  EXPORT_JOB_KEYS.local,
+  EXPORT_JOB_KEYS.drive,
   'anban_custom_presets_v1',
   'anban_album_meta_v1',
   'anban_drive_org_v1',

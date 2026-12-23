@@ -90,12 +90,15 @@ import {
   DriveAuthError,
   exportAlbumToDrive,
   extractDriveFolderId,
+  fetchDriveStorageQuota,
   listDriveFolders,
   listExportedAlbums,
   organizeExistingAlbums,
+  uploadBatchIntoExistingFolder,
   verifyDriveFolderById,
   type DriveAlbumItem,
   type DriveExportProgress,
+  type DriveStorageQuota,
   type DriveTargetFolder,
 } from './services/googleDrive';
 import type {
@@ -115,6 +118,14 @@ import {
 } from './utils/photoEditEngine';
 import type { ExportNamingConfig } from './utils/exportNaming';
 import {
+  countJob,
+  createExportJob,
+  matchItemsToPhotos,
+  retryableItems,
+  type ExportJob,
+} from './utils/exportRetry';
+import { useExportJob, type ExportJobController } from './utils/useExportJob';
+import {
   clonePhotoEdit,
   hasActivePhotoEdit,
   isCropModified,
@@ -130,6 +141,7 @@ import {
   removePhotoLocalRef,
   type LocalSaveProgress,
   type LocalSaveResult,
+  type LocalSaveTarget,
 } from './services/localSave';
 import {
   clearFaceDetectionCache,
@@ -574,6 +586,16 @@ export default function App() {
     useState<LocalSaveResult | null>(null);
   const [latestDriveAlbum, setLatestDriveAlbum] =
     useState<DriveAlbumItem | null>(null);
+  // Per-photo state of the last export in each menu (used to retry failed photos)
+  const [localJob, localJobCtl] = useExportJob('local');
+  const [driveJob, driveJobCtl] = useExportJob('drive');
+  // Settings of that export kept in memory, so a retry gives identical output
+  const localRunRef = useRef<{ watermark: WatermarkConfig; target?: LocalSaveTarget } | null>(null);
+  const driveRunRef = useRef<{ watermark: WatermarkConfig } | null>(null);
+  const [driveQuota, setDriveQuota] = useState<DriveStorageQuota | null>(null);
+  const [driveQuotaLoading, setDriveQuotaLoading] = useState(false);
+  const [driveQuotaError, setDriveQuotaError] = useState<string | null>(null);
+  const quotaRequestRef = useRef(0);
   const [driveHistory, setDriveHistory] = useState<DriveAlbumItem[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
@@ -953,6 +975,38 @@ export default function App() {
     }
   }, [user?.email]);
 
+  const refreshDriveQuota = useCallback(async () => {
+    const request = ++quotaRequestRef.current;
+    const isLatest = () => request === quotaRequestRef.current;
+    setDriveQuotaLoading(true);
+    setDriveQuotaError(null);
+    try {
+      const token = await ensureDriveAccessToken(user?.email);
+      if (!token) return;
+      const quota = await fetchDriveStorageQuota(token);
+      if (isLatest()) setDriveQuota(quota);
+    } catch (err) {
+      if (isLatest()) {
+        setDriveQuotaError(
+          err instanceof DriveAuthError || err instanceof DriveApiError
+            ? err.message
+            : 'Chưa xem được dung lượng Drive. Hãy kiểm tra mạng rồi bấm cập nhật.'
+        );
+      }
+    } finally {
+      if (isLatest()) setDriveQuotaLoading(false);
+    }
+  }, [user?.email]);
+
+  // Never show the previous account's storage
+  useEffect(() => {
+    quotaRequestRef.current += 1;
+    setDriveQuota(null);
+    setDriveQuotaError(null);
+    setDriveQuotaLoading(false);
+    if (user?.email && driveConnected) void refreshDriveQuota();
+  }, [user?.email, driveConnected, refreshDriveQuota]);
+
   // Load Drive history once Drive is connected (skip duplicate fetch right after handleLogin)
   useEffect(() => {
     if (user && driveConnected) {
@@ -1081,6 +1135,7 @@ export default function App() {
     setDriveReconnecting(false);
     setDriveHistory([]);
     setLatestDriveAlbum(null);
+    driveJobCtl.clear();
     setHistoryError(null);
     setAuthNotice(null);
     notify(
@@ -1523,7 +1578,15 @@ export default function App() {
     handleCopyActiveImage,
   ]);
 
+  // Source photos must stay available until the running export / retry is done
+  const blockRemoveWhileExporting = () => {
+    if (!localAbortRef.current && !exportAbortRef.current) return false;
+    notify('Đang xuất ảnh, hãy chờ xong hoặc bấm Dừng rồi mới xoá ảnh.', 'warn');
+    return true;
+  };
+
   const handleRemovePhoto = (id: string) => {
+    if (blockRemoveWhileExporting()) return;
     removePhotoLocalRef(id);
     setPhotos((prev) => {
       const target = prev.find((p) => p.id === id);
@@ -1539,6 +1602,7 @@ export default function App() {
   };
 
   const handleRemoveSelectedPhotos = () => {
+    if (blockRemoveWhileExporting()) return;
     setPhotos((prev) => {
       const toRemove = prev.filter((p) => p.selectedForExport);
       for (const p of toRemove) {
@@ -1597,17 +1661,119 @@ export default function App() {
     }
   }, [handleAddFiles, notify]);
 
+  /** Photos of a job that failed and still have tries left. */
+  const pickRetryPhotos = (job: ExportJob, ids?: string[]) => {
+    const { matched, missing } = matchItemsToPhotos(retryableItems(job, ids), photos);
+    if (matched.length === 0) {
+      notify(
+        missing.length > 0
+          ? 'Ảnh lỗi không còn trong danh sách. Hãy thêm lại ảnh (đúng thư mục) rồi bấm Thử lại.'
+          : 'Không còn ảnh nào có thể thử lại.',
+        'warn'
+      );
+      return null;
+    }
+    if (
+      job.restored &&
+      !window.confirm(
+        `Thử lại ${matched.length} ảnh từ lần mở trước?\n\n` +
+          'Phần chỉnh sửa ảnh và watermark của lần đó không còn được giữ. ' +
+          'Ảnh sẽ dùng chỉnh sửa và watermark đang đặt hiện tại.'
+      )
+    ) {
+      return null;
+    }
+    if (missing.length > 0) {
+      notify(`${missing.length} ảnh lỗi không còn trong danh sách nên được bỏ qua.`, 'warn');
+    }
+    return matched.map(({ item, photo }) => ({ itemId: item.id, photoId: photo.id, photo }));
+  };
+
+  /** First run ended by an exception: keep it only if some photo was handled. */
+  const closeFailedRun = (ctl: ExportJobController) => {
+    const job = ctl.current();
+    if (job?.items.some((i) => i.attempts > 0 || i.status === 'success')) ctl.finish();
+    else ctl.abandon();
+  };
+
+  const notifyRetryResult = (job: ExportJob | null, retried: string[]) => {
+    if (!job) return;
+    const ids = new Set(retried);
+    const ok = job.items.filter((i) => ids.has(i.id) && i.status === 'success').length;
+    const { failed } = countJob(job);
+    notify(
+      job.cancelled
+        ? `Đã dừng thử lại: ${ok}/${retried.length} ảnh thành công.`
+        : `Thử lại xong: ${ok}/${retried.length} ảnh thành công${failed > 0 ? `, còn ${failed} ảnh lỗi` : ''}.`,
+      failed > 0 || job.cancelled ? 'warn' : 'success'
+    );
+  };
+
+  const handleRetryLocal = async (ids?: string[]) => {
+    const job = localJobCtl.current();
+    if (!job || localAbortRef.current || !ensureCanOutput('Lưu ảnh về máy')) return;
+    const picked = pickRetryPhotos(job, ids);
+    if (!picked) return;
+
+    const controller = new AbortController();
+    localAbortRef.current = controller;
+    localJobCtl.beginRetry(picked);
+    const run = localRunRef.current;
+    const { protection: jobProtection, ...opts } = job.options;
+    const common = {
+      photos: picked.map((p) => p.photo),
+      watermark: run?.watermark ?? watermark,
+      protection: jobProtection,
+      preserveOriginalName: opts.preserveOriginalName,
+      keepOriginalExt: opts.keepOriginalExt ?? true,
+      naming: opts.naming,
+      albumTitle: opts.albumTitle,
+      skipWatermark: opts.skipWatermark,
+      abortSignal: controller.signal,
+      onProgress: (p: LocalSaveProgress) => setLocalProgress(p),
+      tracker: localJobCtl.tracker,
+    };
+    try {
+      window.antiAiDesktop?.setExportActive?.(true);
+      const res =
+        job.mode === 'zip'
+          ? await exportPhotosToZip({
+              ...common,
+              rootFolderName: opts.zipRootName || 'anh-thu-lai',
+              zipNameSuffix: `_thu-lai-${job.retryRuns + 1}`,
+            })
+          : await exportPhotosLocally({
+              ...common,
+              mode: job.mode === 'overwrite' ? 'overwrite' : 'copy_to_folder',
+              concurrency: uploadConcurrency,
+              target: run?.target,
+            });
+      localRunRef.current = { watermark: common.watermark, target: res.target };
+      setLastLocalResult(res);
+      const done = localJobCtl.finish({
+        cancelled: res.cancelled,
+        targetName: job.mode === 'zip' ? job.targetName : res.targetName,
+      });
+      notifyRetryResult(done, picked.map((p) => p.photoId));
+    } catch (err) {
+      localJobCtl.finish();
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      notify(err instanceof Error ? err.message : 'Không thể thử lại các ảnh lỗi.', 'warn');
+    } finally {
+      window.antiAiDesktop?.setExportActive?.(false);
+      localAbortRef.current = null;
+      setLocalProgress(null);
+    }
+  };
+
   const handleSaveLocal = async (options: {
     mode: 'overwrite' | 'copy_to_folder';
     preserveOriginalName: boolean;
     keepOriginalExt: boolean;
     naming?: ExportNamingConfig;
-    photoIdsOverride?: string[];
   }) => {
-    if (!ensureCanOutput('Lưu ảnh về máy')) return;
-    const targets = options.photoIdsOverride
-      ? photos.filter((p) => options.photoIdsOverride!.includes(p.id))
-      : photos.filter((p) => p.selectedForExport);
+    if (!ensureCanOutput('Lưu ảnh về máy') || localAbortRef.current) return;
+    const targets = photos.filter((p) => p.selectedForExport);
     if (targets.length === 0) {
       notify('Vui lòng chọn ít nhất 1 ảnh để lưu tại máy tính.', 'warn');
       return;
@@ -1615,10 +1781,29 @@ export default function App() {
     const controller = new AbortController();
     localAbortRef.current = controller;
     setLastLocalResult(null);
+    localJobCtl.begin(
+      createExportJob(
+        {
+          target: 'local',
+          mode: options.mode,
+          targetName: '',
+          options: {
+            protection,
+            skipWatermark: !exportIncludeWatermark,
+            preserveOriginalName: options.preserveOriginalName,
+            keepOriginalExt: options.keepOriginalExt,
+            naming: options.naming,
+            albumTitle: album.title,
+          },
+        },
+        targets
+      )
+    );
 
     try {
       window.antiAiDesktop?.setExportActive?.(true);
       const res = await exportPhotosLocally({
+        tracker: localJobCtl.tracker,
         photos: targets,
         watermark,
         protection,
@@ -1633,6 +1818,8 @@ export default function App() {
         onProgress: (p) => setLocalProgress(p),
       });
       setLastLocalResult(res);
+      localRunRef.current = { watermark, target: res.target };
+      localJobCtl.finish({ cancelled: res.cancelled, targetName: res.targetName });
       notify(
         res.cancelled
           ? `Đã dừng lưu tại ${res.savedCount}/${targets.length} ảnh.`
@@ -1644,6 +1831,7 @@ export default function App() {
           : 'success'
       );
     } catch (err) {
+      closeFailedRun(localJobCtl);
       if (err instanceof DOMException && err.name === 'AbortError') {
         return;
       }
@@ -1665,7 +1853,7 @@ export default function App() {
     keepOriginalExt: boolean;
     naming?: ExportNamingConfig;
   }) => {
-    if (!ensureCanOutput('Tải file ZIP')) return;
+    if (!ensureCanOutput('Tải file ZIP') || localAbortRef.current) return;
     const targets = photos.filter((p) => p.selectedForExport);
     if (targets.length === 0) {
       notify('Vui lòng chọn ít nhất 1 ảnh để đóng gói ZIP.', 'warn');
@@ -1674,16 +1862,38 @@ export default function App() {
     const controller = new AbortController();
     localAbortRef.current = controller;
     setLastLocalResult(null);
+    const zipRootName =
+      album.title ||
+      getLocalSourceInfo().savedRootName ||
+      (exportIncludeWatermark ? 'anh-dong-dau' : 'anh-da-chinh-sua');
+    localJobCtl.begin(
+      createExportJob(
+        {
+          target: 'local',
+          mode: 'zip',
+          targetName: `${zipRootName}.zip`,
+          options: {
+            protection,
+            skipWatermark: !exportIncludeWatermark,
+            preserveOriginalName: options.preserveOriginalName,
+            keepOriginalExt: options.keepOriginalExt,
+            naming: options.naming,
+            albumTitle: album.title,
+            zipRootName,
+          },
+        },
+        targets
+      )
+    );
+    localRunRef.current = { watermark };
     try {
       window.antiAiDesktop?.setExportActive?.(true);
       const res = await exportPhotosToZip({
+        tracker: localJobCtl.tracker,
         photos: targets,
         watermark,
         protection,
-        rootFolderName:
-          album.title ||
-          getLocalSourceInfo().savedRootName ||
-          (exportIncludeWatermark ? 'anh-dong-dau' : 'anh-da-chinh-sua'),
+        rootFolderName: zipRootName,
         preserveOriginalName: options.preserveOriginalName,
         keepOriginalExt: options.keepOriginalExt,
         naming: options.naming,
@@ -1693,13 +1903,17 @@ export default function App() {
         onProgress: (p) => setLocalProgress(p),
       });
       setLastLocalResult(res);
+      localJobCtl.finish({ cancelled: res.cancelled, targetName: res.targetName });
       notify(
         res.cancelled
           ? 'Đã huỷ đóng gói ZIP.'
-          : `Đã tải file ZIP "${res.targetName}" (${res.savedCount} ảnh, giữ nguyên thư mục con)!`,
-        res.cancelled ? 'warn' : 'success'
+          : res.savedCount === 0
+            ? 'Tất cả ảnh đều lỗi nên không tạo file ZIP.'
+            : `Đã tải file ZIP "${res.targetName}" (${res.savedCount} ảnh, giữ nguyên thư mục con)!`,
+        res.cancelled || res.failedCount > 0 ? 'warn' : 'success'
       );
     } catch (err) {
+      closeFailedRun(localJobCtl);
       notify(
         err instanceof Error ? err.message : 'Không thể tạo file ZIP.',
         'warn'
@@ -1879,29 +2093,110 @@ export default function App() {
     return created;
   };
 
-  const handleExportToDrive = async () => {
+  /** Current Drive token, signing in first when needed. */
+  const acquireDriveToken = async (): Promise<{ token: string; email: string | null } | null> => {
+    const email = user?.email ?? null;
+    const token = await ensureDriveAccessToken(email);
+    if (token) return { token, email };
+    const loginResult = await handleLogin({
+      forceConsent: email ? !hasGrantedDriveBefore(email) : false,
+      forceAccountPicker: !email,
+      loginHint: email ?? undefined,
+      skipHistoryFetch: true,
+    });
+    if (!loginResult) return null;
+    return { token: loginResult.accessToken, email: loginResult.user.email ?? email };
+  };
+
+  /** The session ended during the run: uploaded photos are kept, ask to reconnect. */
+  const handleDriveAuthLost = (job: ExportJob | null): boolean => {
+    if (!job?.items.some((i) => i.status === 'failed' && i.errorKind === 'auth')) return false;
+    clearCachedAccessToken();
+    setDriveConnected(false);
+    notify('Phiên đăng nhập Google hết hạn. Hãy kết nối lại rồi bấm Thử lại ảnh lỗi.', 'warn');
+    return true;
+  };
+
+  const handleRetryDrive = async (ids?: string[]) => {
+    const job = driveJobCtl.current();
+    if (!job?.album || driveProgress || exportAbortRef.current) return;
     if (!ensureCanOutput('Xuất lên Google Drive')) return;
+    const picked = pickRetryPhotos(job, ids);
+    if (!picked) return;
+    const target = job.album;
+    const wrongAccount = (email?: string | null) =>
+      Boolean(
+        email &&
+          job.options.accountEmail &&
+          email.toLowerCase() !== job.options.accountEmail.toLowerCase()
+      );
+    const warnAccount = () =>
+      notify(`Album này thuộc tài khoản ${job.options.accountEmail}. Hãy chuyển về tài khoản đó rồi thử lại.`, 'warn');
+    if (wrongAccount(user?.email)) {
+      warnAccount();
+      return;
+    }
+
+    const controller = new AbortController();
+    exportAbortRef.current = controller;
+    try {
+      const auth = await acquireDriveToken();
+      if (!auth) return;
+      setDriveConnected(true);
+      if (wrongAccount(auth.email)) {
+        warnAccount();
+        return;
+      }
+      driveJobCtl.beginRetry(picked);
+      window.antiAiDesktop?.setExportActive?.(true);
+      await uploadBatchIntoExistingFolder({
+        accessToken: auth.token,
+        getToken: () => ensureDriveAccessToken(auth.email),
+        folderId: target.id,
+        photos: picked.map((p) => p.photo),
+        watermark: driveRunRef.current?.watermark ?? watermark,
+        protection: job.options.protection,
+        lockViewerDownload: job.options.lockViewerDownload ?? true,
+        concurrency: uploadConcurrency,
+        preserveOriginalNames: job.options.preserveOriginalName,
+        skipWatermark: job.options.skipWatermark,
+        abortSignal: controller.signal,
+        onProgress: (p) => setDriveProgress(p),
+        tracker: driveJobCtl.tracker,
+      });
+      const done = driveJobCtl.finish({ cancelled: controller.signal.aborted });
+      if (done) {
+        const { success, failed } = countJob(done);
+        const update = (a: DriveAlbumItem): DriveAlbumItem =>
+          a.id === target.id ? { ...a, fileCount: success, failedCount: failed } : a;
+        setLatestDriveAlbum((prev) => (prev ? update(prev) : prev));
+        setDriveHistory((prev) => prev.map(update));
+      }
+      if (!handleDriveAuthLost(done)) {
+        notifyRetryResult(done, picked.map((p) => p.photoId));
+      }
+    } catch (err) {
+      driveJobCtl.finish();
+      notify(err instanceof Error ? err.message : 'Không thể thử lại các ảnh lỗi.', 'warn');
+    } finally {
+      window.antiAiDesktop?.setExportActive?.(false);
+      exportAbortRef.current = null;
+      setDriveProgress(null);
+      void refreshDriveQuota();
+    }
+  };
+
+  const handleExportToDrive = async () => {
+    if (!ensureCanOutput('Xuất lên Google Drive') || exportAbortRef.current) return;
     const targets = photos.filter((p) => p.selectedForExport);
     if (targets.length === 0) {
       notify('Vui lòng chọn ít nhất 1 ảnh ở danh sách để tải lên Drive.', 'warn');
       return;
     }
     setActiveView('export');
-    let activeEmail = user?.email ?? null;
-    let token = await ensureDriveAccessToken(activeEmail);
-    if (!token) {
-      const loginResult = await handleLogin({
-        forceConsent: activeEmail ? !hasGrantedDriveBefore(activeEmail) : false,
-        forceAccountPicker: !activeEmail,
-        loginHint: activeEmail ?? undefined,
-        skipHistoryFetch: true,
-      });
-      if (!loginResult) {
-        return;
-      }
-      token = loginResult.accessToken;
-      activeEmail = loginResult.user.email ?? activeEmail;
-    }
+    const auth = await acquireDriveToken();
+    if (!auth) return;
+    const { token, email: activeEmail } = auth;
     setDriveConnected(true);
 
     // If user pasted a Drive folder link in the input box without clicking "Chọn link", verify & lock it now
@@ -1936,10 +2231,30 @@ export default function App() {
 
     const controller = new AbortController();
     exportAbortRef.current = controller;
+    driveJobCtl.begin(
+      createExportJob(
+        {
+          target: 'drive',
+          mode: 'drive',
+          targetName: album.title,
+          options: {
+            protection,
+            skipWatermark: !exportIncludeWatermark,
+            preserveOriginalName: preserveDriveNames,
+            lockViewerDownload,
+            accountEmail: activeEmail,
+          },
+        },
+        targets
+      )
+    );
+    driveRunRef.current = { watermark };
 
     try {
       window.antiAiDesktop?.setExportActive?.(true);
       const created = await exportAlbumToDrive({
+        tracker: driveJobCtl.tracker,
+        onAlbumReady: (folder) => driveJobCtl.patch({ album: folder }),
         accessToken: token,
         getToken: () => ensureDriveAccessToken(activeEmail),
         albumTitle: album.title,
@@ -1957,6 +2272,7 @@ export default function App() {
         abortSignal: controller.signal,
         onProgress: (p) => setDriveProgress(p),
       });
+      const finishedJob = driveJobCtl.finish({ cancelled: Boolean(created.cancelled) });
       setLatestDriveAlbum(created);
       setDriveHistory((prev) => [
         created,
@@ -1980,7 +2296,9 @@ export default function App() {
           'success'
         );
       }
+      handleDriveAuthLost(finishedJob);
     } catch (err) {
+      closeFailedRun(driveJobCtl);
       if (err instanceof DriveAuthError) {
         clearCachedAccessToken();
         setDriveConnected(false);
@@ -1998,6 +2316,7 @@ export default function App() {
       window.antiAiDesktop?.setExportActive?.(false);
       exportAbortRef.current = null;
       setDriveProgress(null);
+      void refreshDriveQuota();
     }
   };
 
@@ -2026,6 +2345,8 @@ export default function App() {
       if (latestDriveAlbum?.id === targetAlbum.id) {
         setLatestDriveAlbum(null);
       }
+      if (driveJobCtl.current()?.album?.id === targetAlbum.id) driveJobCtl.clear();
+      void refreshDriveQuota();
       notify(
         `Đã xoá vĩnh viễn "${targetAlbum.name}" khỏi Google Drive và lịch sử tạo.`,
         'info'
@@ -2069,6 +2390,8 @@ export default function App() {
       }
       setDriveHistory([]);
       setLatestDriveAlbum(null);
+      driveJobCtl.clear();
+      void refreshDriveQuota();
       notify(
         `Đã xoá vĩnh viễn toàn bộ ${targets.length} thư mục và dọn sạch lịch sử tạo.`,
         'info'
@@ -2686,14 +3009,12 @@ export default function App() {
             onDownloadZip={(opts) => void handleDownloadZipLocal(opts)}
             onCancelSave={handleCancelLocalSave}
             onBackToStudio={() => setActiveView('studio')}
-            onRetryFailed={(failedIds, retryMode) =>
-              void handleSaveLocal({
-                mode: retryMode,
-                preserveOriginalName: true,
-                keepOriginalExt: true,
-                photoIdsOverride: failedIds,
-              })
-            }
+            exportJob={localJob}
+            onRetryFailed={(ids) => void handleRetryLocal(ids)}
+            onDismissResult={() => {
+              localJobCtl.clear();
+              setLastLocalResult(null);
+            }}
             outputLocked={trialSyncedOnce && !accessStatus.canOutput}
             lockReason={accessStatus.reasonMessage}
             onOpenLicenseModal={() => setLicenseModalOpen(true)}
@@ -2764,6 +3085,13 @@ export default function App() {
             onChangeLockViewerDownload={setLockViewerDownload}
             onExportToDrive={handleExportToDrive}
             onCancelExport={handleCancelExport}
+            exportJob={driveJob}
+            onRetryFailed={(ids) => void handleRetryDrive(ids)}
+            onDismissResult={() => driveJobCtl.clear()}
+            driveQuota={driveQuota}
+            driveQuotaLoading={driveQuotaLoading}
+            driveQuotaError={driveQuotaError}
+            onRefreshQuota={() => void refreshDriveQuota()}
             onRefreshHistory={refreshDriveHistory}
             onDeleteAlbum={handleDeleteDriveAlbum}
             onDeleteAllAlbums={handleDeleteAllDriveAlbums}
