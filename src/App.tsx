@@ -202,10 +202,10 @@ function loadSavedWatermark(): WatermarkConfig {
     if (!parsed || typeof parsed !== 'object') return DEFAULT_WATERMARK;
     const merged: WatermarkConfig = { ...DEFAULT_WATERMARK, ...parsed };
     // Installs that still hold an old built-in brand text move to the new default
-    if (/^© (STUDIO MINH ANH|HaHaHiHi STUDIO)$/.test(merged.text)) {
+    if (/^© (STUDIO MINH ANH|HaHaHiHi STUDIO|HAHI STUDIO)$/.test(merged.text)) {
       merged.text = DEFAULT_WATERMARK.text;
     }
-    if (/^© (Studio Minh Anh|HaHaHiHi STUDIO) · Chưa cấp phép in ấn$/.test(merged.cornerText)) {
+    if (/^© (Studio Minh Anh|HaHaHiHi STUDIO|HAHI STUDIO) · Chưa cấp phép in ấn$/.test(merged.cornerText)) {
       merged.cornerText = DEFAULT_WATERMARK.cornerText;
     }
     merged.contentMode = VALID_CONTENT_MODES.has(merged.contentMode) ? merged.contentMode : DEFAULT_WATERMARK.contentMode;
@@ -441,7 +441,7 @@ export default function App() {
       const saved = localStorage.getItem(STORAGE_ALBUM_KEY);
       if (saved) {
         const album = { ...DEFAULT_ALBUM, ...JSON.parse(saved) };
-        if (/^(Studio Minh Anh|HaHaHiHi STUDIO)$/.test(album.studioName)) {
+        if (/^(Studio Minh Anh|HaHaHiHi STUDIO|HAHI STUDIO)$/.test(album.studioName)) {
           album.studioName = DEFAULT_ALBUM.studioName;
         }
         return album;
@@ -455,7 +455,15 @@ export default function App() {
   const [customPresets, setCustomPresets] = useState<WatermarkPreset[]>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_PRESETS_KEY);
-      if (saved) return JSON.parse(saved);
+      if (saved) {
+        // Saved presets may still carry an old built-in brand name
+        return JSON.parse(
+          saved.replace(
+            /© (STUDIO MINH ANH|Studio Minh Anh|HaHaHiHi STUDIO|HAHI STUDIO)/g,
+            DEFAULT_WATERMARK.text
+          )
+        );
+      }
     } catch {
       // ignore storage errors
     }
