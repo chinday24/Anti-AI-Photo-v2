@@ -1,0 +1,34 @@
+name: Build Windows EXE
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Tải mã nguồn
+        uses: actions/checkout@v4
+
+      - name: Cài đặt Node.js LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: 'lts/*'
+
+      - name: Cài thư viện và đóng gói EXE
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+        run: |
+          npm install --legacy-peer-deps
+          npm install -D electron electron-builder --legacy-peer-deps
+          npm run build
+          npx electron-builder --win --config electron-builder.yml --publish never
+
+      - name: Tải file EXE lên mục kết quả
+        uses: actions/upload-artifact@v4
+        with:
+          name: Anti-AI-Photo-Windows
+          path: release/*.exe
