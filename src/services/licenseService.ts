@@ -14,10 +14,10 @@ import {
   updateDoc,
 } from 'firebase/firestore';
 import { GoogleAuthProvider, signInWithPopup, type User } from 'firebase/auth';
-import { auth } from './googleAuth';
 import {
   db,
   handleFirestoreError,
+  licensingAuth,
   OperationType,
   type FirestoreErrorInfo,
 } from './firebase';
@@ -148,13 +148,13 @@ function logFirestoreListenerError(
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
-      userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
-      emailVerified: auth.currentUser?.emailVerified,
-      isAnonymous: auth.currentUser?.isAnonymous,
-      tenantId: auth.currentUser?.tenantId,
+      userId: licensingAuth.currentUser?.uid,
+      email: licensingAuth.currentUser?.email,
+      emailVerified: licensingAuth.currentUser?.emailVerified,
+      isAnonymous: licensingAuth.currentUser?.isAnonymous,
+      tenantId: licensingAuth.currentUser?.tenantId,
       providerInfo:
-        auth.currentUser?.providerData?.map((provider) => ({
+        licensingAuth.currentUser?.providerData?.map((provider) => ({
           providerId: provider.providerId,
           email: provider.email,
         })) || [],
@@ -478,7 +478,7 @@ export async function checkIsAdminUser(
 export async function signInForAdmin(): Promise<User> {
   const provider = new GoogleAuthProvider();
   provider.setCustomParameters({ prompt: 'select_account' });
-  const result = await signInWithPopup(auth, provider);
+  const result = await signInWithPopup(licensingAuth, provider);
   return result.user;
 }
 
@@ -548,7 +548,8 @@ export async function activateLicenseKey(
     try {
       await updateDoc(ref, {
         boundDevices: nextDevices,
-        activatedAt: record.activatedAtMs ? Timestamp.fromMillis(record.activatedAtMs) : serverTimestamp(),
+        // Send the stored value back untouched: rules require it to be identical
+        activatedAt: snap.data().activatedAt ?? serverTimestamp(),
         lastUsedAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -754,7 +755,7 @@ export interface CreateLicenseParams {
 export async function createLicenseKeys(
   params: CreateLicenseParams
 ): Promise<LicenseRecord[]> {
-  const adminUid = auth.currentUser?.uid;
+  const adminUid = licensingAuth.currentUser?.uid;
   if (!adminUid) {
     throw new Error('Bạn cần đăng nhập tài khoản Admin để tạo key.');
   }
@@ -1029,7 +1030,7 @@ export async function addAdminUser(
   uid: string,
   email: string
 ): Promise<AdminUserRecord> {
-  const addedBy = auth.currentUser?.uid;
+  const addedBy = licensingAuth.currentUser?.uid;
   if (!addedBy) throw new Error('Cần đăng nhập Super Admin.');
   const cleanUid = uid.trim();
   const cleanEmail = email.trim().toLowerCase();

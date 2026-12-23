@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { onAuthStateChanged } from 'firebase/auth';
 import { AdminKeysView } from './components/AdminKeysView';
-import { auth, formatGoogleAuthError, logout } from './services/googleAuth';
+import { formatGoogleAuthError } from './services/googleAuth';
+import { licensingAuth } from './services/firebase';
 import { checkIsAdminUser, signInForAdmin } from './services/licenseService';
 
 export default function AdminApp() {
@@ -31,7 +32,7 @@ export default function AdminApp() {
 
   useEffect(() => {
     let active = true;
-    const unsubscribe = onAuthStateChanged(auth, (fbUser) => {
+    const unsubscribe = onAuthStateChanged(licensingAuth, (fbUser) => {
       if (!active) return;
       if (!fbUser) {
         setAdminUid(null);
@@ -91,7 +92,7 @@ export default function AdminApp() {
   }, [notify]);
 
   const handleAdminSignOut = useCallback(async () => {
-    await logout();
+    await licensingAuth.signOut();
     setAdminUid(null);
     setAdminEmail(null);
     setIsAdmin(false);

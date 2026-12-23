@@ -70,7 +70,9 @@ interface GoogleIdentityGlobal {
 }
 
 export const firebaseApp =
-  getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
+  getApps().some((app) => app.name === '[DEFAULT]')
+    ? getApp()
+    : initializeApp(firebaseConfig);
 export const auth = getAuth(firebaseApp);
 auth.useDeviceLanguage();
 

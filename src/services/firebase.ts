@@ -1,8 +1,13 @@
+import { initializeApp } from 'firebase/app';
+import { getAuth } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
-import firebaseConfig from '../../firebase-applet-config.json';
-import { auth, firebaseApp } from './googleAuth';
+import licensingConfig from '../../firebase-licensing-config.json';
 
-export const db = getFirestore(firebaseApp, firebaseConfig.firestoreDatabaseId);
+// License keys and trials must use the same Firebase project as the admin site
+// (anti-ai-photo-admin). Google sign-in for Drive keeps using firebase-applet-config.json.
+const licensingApp = initializeApp(licensingConfig, 'licensing');
+export const licensingAuth = getAuth(licensingApp);
+export const db = getFirestore(licensingApp, licensingConfig.firestoreDatabaseId);
 
 export enum OperationType {
   CREATE = 'create',
