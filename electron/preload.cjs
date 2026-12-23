@@ -16,6 +16,9 @@ const desktopApi = {
   writeLocalImage: (payload) => ipcRenderer.invoke('desktop:write-local-image', payload),
   openLocalFolder: (rootDir) => ipcRenderer.invoke('desktop:open-local-folder', rootDir),
   getMachineIdentity: () => ipcRenderer.invoke('desktop:get-machine-id'),
+  googleOAuthSignIn: (options) => ipcRenderer.invoke('desktop:google-oauth-sign-in', options),
+  googleOAuthRefresh: (options) => ipcRenderer.invoke('desktop:google-oauth-refresh', options),
+  googleOAuthSignOut: () => ipcRenderer.invoke('desktop:google-oauth-sign-out'),
 };
 
 contextBridge.exposeInMainWorld('antiAiDesktop', desktopApi);
