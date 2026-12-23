@@ -569,7 +569,7 @@ ipcMain.handle('desktop:read-local-file', async (_event, payload) => {
 });
 
 ipcMain.handle('desktop:write-local-image', async (_event, payload) => {
-  const { rootDir, relativeFolder, fileName, bytes, overwriteOnly } = payload || {};
+  const { rootDir, relativeFolder, fileName, bytes, overwriteOnly, noReplace } = payload || {};
   if (!rootDir || !fileName || !bytes || !isApprovedRoot(rootDir)) {
     return { ok: false, error: 'Thiếu dữ liệu hoặc thư mục chưa được cấp phép.' };
   }
@@ -582,13 +582,23 @@ ipcMain.handle('desktop:write-local-image', async (_event, payload) => {
     .split(/[\\/]+/)
     .map((s) => s.trim())
     .filter((s) => s && s !== '.' && s !== '..');
-  const target = resolveInsideRoot(rootDir, ...safeSubParts, cleanName);
+  let target = resolveInsideRoot(rootDir, ...safeSubParts, cleanName);
   if (!target) {
     return { ok: false, error: 'Đường dẫn nằm ngoài thư mục đã chọn.' };
   }
 
   let tmpPath = null;
   try {
+    if (noReplace && !overwriteOnly) {
+      // Never replace an existing file: pick name_2, name_3 ... instead
+      const baseNoExt = cleanName.slice(0, cleanName.length - path.extname(cleanName).length);
+      const fileExt = path.extname(cleanName);
+      for (let n = 2; fs.existsSync(target) && n < 1000; n += 1) {
+        const next = resolveInsideRoot(rootDir, ...safeSubParts, `${baseNoExt}_${n}${fileExt}`);
+        if (!next) break;
+        target = next;
+      }
+    }
     if (overwriteOnly && !fs.existsSync(target)) {
       return { ok: false, skipped: true, error: 'Không tìm thấy file ảnh gốc tương ứng.' };
     }

@@ -24,11 +24,20 @@ export const WATERMARK_FONT_OPTIONS: Array<{
   { id: 'arial', label: 'Arial', stack: 'Arial, "Helvetica Neue", sans-serif' },
   { id: 'tahoma', label: 'Tahoma', stack: 'Tahoma, Verdana, sans-serif' },
   { id: 'segoe', label: 'Segoe UI', stack: '"Segoe UI", system-ui, sans-serif' },
+  { id: 'verdana', label: 'Verdana', stack: 'Verdana, Geneva, sans-serif' },
+  { id: 'trebuchet', label: 'Trebuchet MS', stack: '"Trebuchet MS", Tahoma, sans-serif' },
+  { id: 'calibri', label: 'Calibri', stack: 'Calibri, "Segoe UI", sans-serif' },
+  { id: 'cambria', label: 'Cambria (serif)', stack: 'Cambria, Georgia, serif' },
   { id: 'times', label: 'Times New Roman', stack: '"Times New Roman", Times, serif' },
   { id: 'georgia', label: 'Georgia', stack: 'Georgia, "Times New Roman", serif' },
   { id: 'courier', label: 'Courier New', stack: '"Courier New", Courier, monospace' },
-  { id: 'impact', label: 'Impact', stack: 'Impact, "Arial Black", sans-serif' },
+  { id: 'impact', label: 'Impact (dấu tiếng Việt hạn chế)', stack: 'Impact, "Arial Black", sans-serif' },
 ];
+
+function clampWeight(value: number | undefined, fallback: number): number {
+  const n = typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+  return Math.max(100, Math.min(900, Math.round(n / 100) * 100));
+}
 
 export const DEFAULT_SUB_FONT_SCALE = 0.44;
 export const DEFAULT_TRACKING_FONT_SCALE = 0.44;
@@ -328,33 +337,16 @@ export function computeResizeDimensions(
     return { width: naturalWidth, height: naturalHeight, crop: false };
   }
 
-  const mode = protection.resizeMode || 'maxEdge';
-  const allowUpscale = Boolean(protection.resizeAllowUpscale);
-
-  if (mode === 'percent') {
-    const pct = Math.max(1, Math.min(200, protection.resizePercent || 100));
-    const scale = allowUpscale ? pct / 100 : Math.min(1, pct / 100);
-    return {
-      width: Math.max(1, Math.round(naturalWidth * scale)),
-      height: Math.max(1, Math.round(naturalHeight * scale)),
-      crop: false,
-    };
-  }
-
-  if (mode === 'exact') {
+  if (protection.resizeMode === 'exact') {
     const w = Math.max(16, Math.round(protection.resizeWidth || naturalWidth));
     const h = Math.max(16, Math.round(protection.resizeHeight || naturalHeight));
     return { width: w, height: h, crop: true };
   }
 
-  // Default: maxEdge
-  const maxEdge = protection.maxEdge || 0;
-  if (maxEdge <= 0) {
-    return { width: naturalWidth, height: naturalHeight, crop: false };
-  }
-  const longest = Math.max(naturalWidth, naturalHeight);
-  const rawScale = maxEdge / longest;
-  const scale = allowUpscale ? rawScale : Math.min(1, rawScale);
+  // 'percent' (also the fallback for any unknown/legacy mode value)
+  const allowUpscale = Boolean(protection.resizeAllowUpscale);
+  const pct = Math.max(1, Math.min(200, protection.resizePercent || 100));
+  const scale = allowUpscale ? pct / 100 : Math.min(1, pct / 100);
   return {
     width: Math.max(1, Math.round(naturalWidth * scale)),
     height: Math.max(1, Math.round(naturalHeight * scale)),
@@ -366,14 +358,10 @@ export function formatResizeSummary(protection: ProtectionConfig): string {
   if (protection.resizeEnabled === false) {
     return 'Kích thước gốc';
   }
-  const mode = protection.resizeMode || 'maxEdge';
-  if (mode === 'percent') {
-    return `Tỉ lệ ${Math.round(protection.resizePercent || 100)}%`;
-  }
-  if (mode === 'exact') {
+  if (protection.resizeMode === 'exact') {
     return `Cố định ${Math.round(protection.resizeWidth || 0)}×${Math.round(protection.resizeHeight || 0)}px`;
   }
-  return protection.maxEdge > 0 ? `Max ${protection.maxEdge}px` : 'Kích thước gốc';
+  return `Tỉ lệ ${Math.round(protection.resizePercent || 100)}%`;
 }
 
 export function formatQualitySummary(protection: ProtectionConfig): string {
@@ -482,8 +470,23 @@ export async function renderProtectedCanvas(
           (Math.min(imgW, imgH) / 900)
       )
     );
+    const codeFontPx = Math.max(
+      8,
+      Math.round(
+        clampScale(
+          options.watermark.photoCodeFontSize ?? options.watermark.cornerFontSize,
+          DEFAULT_CORNER_FONT_SIZE,
+          6,
+          80
+        ) *
+          (Math.min(imgW, imgH) / 900)
+      )
+    );
+    const footerFontPx = options.watermark.showPhotoCode
+      ? Math.max(cornerFontPx, codeFontPx)
+      : cornerFontPx;
     const footerExtra = options.protection.addProofBorder
-      ? Math.max(30, Math.round(borderPad * 1.15), Math.round(cornerFontPx * 1.7))
+      ? Math.max(30, Math.round(borderPad * 1.15), Math.round(footerFontPx * 1.7))
       : 0;
 
     const outW = imgW + borderPad * 2;
@@ -601,16 +604,22 @@ export async function renderProtectedCanvas(
     );
     const fontStack = getWatermarkFontStack(wm.fontFamily);
     const italicPrefix = wm.fontItalic ? 'italic ' : '';
-    const mainFont = `${italicPrefix}${wm.fontWeight === 'bold' ? '700' : '500'} ${fontSize}px ${fontStack}`;
+    const mainWeight = clampWeight(wm.fontWeightValue, wm.fontWeight === 'bold' ? 700 : 500);
+    const subWeight = clampWeight(wm.subFontWeightValue, 500);
+    const mainFont = `${italicPrefix}${mainWeight} ${fontSize}px ${fontStack}`;
     const line2FontSize = (isAlternateRow: boolean) =>
       isAlternateRow && trackingLine ? trackingFontSize : subFontSize;
     const line2Font = (isAlternateRow: boolean) =>
-      `${italicPrefix}500 ${line2FontSize(isAlternateRow)}px ${fontStack}`;
+      `${italicPrefix}${subWeight} ${line2FontSize(isAlternateRow)}px ${fontStack}`;
     const letterSpacing = wm.letterSpacing * baseScale;
-    const subLetterSpacing = Math.max(1, letterSpacing * 0.65);
+    const subLetterSpacing =
+      typeof wm.subLetterSpacing === 'number' && Number.isFinite(wm.subLetterSpacing)
+        ? Math.max(0, Math.min(12, wm.subLetterSpacing)) * baseScale
+        : Math.max(1, letterSpacing * 0.65);
 
     const mainText = wm.uppercase ? wm.text.toUpperCase() : wm.text;
-    const subText = wm.uppercase ? wm.subtext.toUpperCase() : wm.subtext;
+    const subTextRaw = wm.showSubtext === false ? '' : wm.subtext;
+    const subText = wm.uppercase ? subTextRaw.toUpperCase() : subTextRaw;
     const trackingLine =
       prot.clientTrackingEnabled && prot.clientTrackingText.trim()
         ? wm.uppercase
@@ -818,112 +827,19 @@ export async function renderProtectedCanvas(
     }
   };
 
-  // Draw visible grid directly when not masking face or when grid shouldn't be masked
-  const maskGrid = Boolean(wm.avoidFaceEnabled && wm.avoidFaceApplyToGrid !== false);
-  if (!maskGrid) {
-    paintOverlayOnContext(ctx, borderPad, borderPad, true);
-  }
+  // The protective grid belongs to the Anti-AI layers: it always covers the whole
+  // photo, faces included. Face avoidance below only clears the watermark text/logo.
+  paintOverlayOnContext(ctx, borderPad, borderPad, true);
 
-  // Helper to stamp one watermark unit at (0, 0) in local coords
-  const drawStampUnit = (
-    scaleMultiplier: number,
-    opacityValue: number,
-    isAlternateRow: boolean
-  ) => {
-    ctx.save();
-    ctx.scale(scaleMultiplier, scaleMultiplier);
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-
-    const contrastIsLightText = !isDarkColor(wm.color);
-    const fill = hexToRgba(wm.color, opacityValue);
-    const useOutline = wm.useStroke || prot.antiAiDualPolarity;
-    const dualStrength = isExtremeAntiAi ? 1.0 : 0.9;
-    const strokeColor = contrastIsLightText
-      ? `rgba(0, 0, 0, ${Math.min(0.82, opacityValue * (prot.antiAiDualPolarity ? dualStrength : 0.8))})`
-      : `rgba(255, 255, 255, ${Math.min(0.82, opacityValue * (prot.antiAiDualPolarity ? dualStrength : 0.8))})`;
-
-    if (wm.useShadow || prot.antiAiDualPolarity) {
-      ctx.shadowColor = contrastIsLightText
-        ? `rgba(0, 0, 0, ${Math.min(0.85, opacityValue * (isExtremeAntiAi ? 1.35 : 1.2))})`
-        : `rgba(255, 255, 255, ${Math.min(0.8, opacityValue * (isExtremeAntiAi ? 1.1 : 0.95))})`;
-      ctx.shadowBlur = Math.max(3, (isExtremeAntiAi ? 7 : 6) * baseScale);
-      ctx.shadowOffsetX = prot.antiAiDualPolarity ? Math.max(0.8, (isExtremeAntiAi ? 1.2 : 1) * baseScale) : 0;
-      ctx.shadowOffsetY = Math.max(1, 1.5 * baseScale);
-    } else {
-      ctx.shadowColor = 'transparent';
-      ctx.shadowBlur = 0;
-    }
-
-    ctx.fillStyle = fill;
-    ctx.strokeStyle = strokeColor;
-    ctx.lineWidth = Math.max(
-      1,
-      fontSize * (isExtremeAntiAi && prot.antiAiDualPolarity ? 0.072 : prot.antiAiDualPolarity ? 0.055 : 0.045)
-    );
-
-    const activeLogoW = showLogo && logoImg ? fontSize * 2.2 * wm.logoScale : 0;
-    const activeLogoH =
-      showLogo && logoImg
-        ? (logoImg.naturalHeight / Math.max(1, logoImg.naturalWidth)) *
-          activeLogoW
-        : 0;
-
-    let totalBlockH = 0;
-    if (showLogo) totalBlockH += activeLogoH + (showText ? fontSize * 0.28 : 0);
-    if (showText) {
-      if (mainText.trim()) totalBlockH += fontSize;
-      const line2 = isAlternateRow && trackingLine ? trackingLine : subText;
-      if (line2.trim()) totalBlockH += line2FontSize(isAlternateRow) * 1.45;
-    }
-
-    let curY = -totalBlockH / 2;
-
-    if (showLogo && logoImg) {
-      ctx.save();
-      ctx.globalAlpha = opacityValue;
-      ctx.drawImage(
-        logoImg,
-        -activeLogoW / 2,
-        curY,
-        activeLogoW,
-        activeLogoH
-      );
-      ctx.restore();
-      curY += activeLogoH + (showText ? fontSize * 0.28 : 0);
-    }
-
-    if (showText) {
-      const line2 = isAlternateRow && trackingLine ? trackingLine : subText;
-      if (mainText.trim()) {
-        ctx.font = mainFont;
-        drawSpacedText(
-          ctx,
-          mainText,
-          0,
-          curY + fontSize / 2,
-          letterSpacing,
-          useOutline
-        );
-        curY += fontSize * 1.12;
-      }
-      if (line2.trim()) {
-        const l2Size = line2FontSize(isAlternateRow);
-        ctx.font = line2Font(isAlternateRow);
-        ctx.lineWidth = Math.max(0.75, l2Size * 0.05);
-        drawSpacedText(
-          ctx,
-          line2,
-          0,
-          curY + l2Size * 0.55,
-          subLetterSpacing,
-          useOutline
-        );
-      }
-    }
-
-    ctx.restore();
-  };
+  // ---- Text-style values -------------------------------------------------
+  // Every new style field is optional and falls back to the exact legacy look,
+  // so watermark configs saved before the style editor existed render the same.
+  const isGradient = wm.colorMode === 'gradient' && Boolean(wm.gradientColor);
+  const lineGapPx = clampScale(wm.lineSpacing, 0, -0.5, 2) * fontSize * 0.5;
+  const userStrokeWidth =
+    wm.useStroke && typeof wm.strokeWidth === 'number' && Number.isFinite(wm.strokeWidth)
+      ? Math.max(0.5, Math.min(8, wm.strokeWidth)) * baseScale
+      : null;
 
   // Compute stamp bounding metrics for spacing
   ctx.font = mainFont;
@@ -945,40 +861,157 @@ export async function renderProtectedCanvas(
   const stampH = Math.max(
     fontSize * 2.2,
     logoH + fontSize * 1.6,
-    (showLogo ? logoH + fontSize * 0.28 : 0) + fontSize * 1.12 + maxLine2Size * 1.45
+    (showLogo ? logoH + fontSize * 0.28 : 0) +
+      fontSize * 1.12 +
+      maxLine2Size * 1.45 +
+      Math.max(0, lineGapPx)
   );
 
   const stepX = Math.max(stampW * 1.05, stampW * wm.spacingX);
   const stepY = Math.max(stampH * 1.15, stampH * wm.spacingY * 1.15);
 
-  const renderDiagonalLayer = (
-    angleDeg: number,
-    opacityMult: number,
-    staggered: boolean,
-    scaleMult: number
+  // Paints ONE watermark unit (logo + main text + sub/tracking line) at the
+  // current origin of `targetCtx`. Used for the live preview and every export.
+  const paintStamp = (
+    targetCtx: CanvasRenderingContext2D,
+    scaleMultiplier: number,
+    opacityValue: number,
+    isAlternateRow: boolean
   ) => {
-    ctx.save();
-    ctx.translate(borderPad + imgW / 2, borderPad + imgH / 2);
-    ctx.rotate((angleDeg * Math.PI) / 180);
+    targetCtx.save();
+    targetCtx.scale(scaleMultiplier, scaleMultiplier);
+    targetCtx.textAlign = 'center';
+    targetCtx.textBaseline = 'middle';
+    targetCtx.lineJoin = 'round';
 
-    const diag = Math.hypot(imgW, imgH) * 0.72;
-    const cols = Math.ceil((diag * 2) / stepX) + 2;
-    const rows = Math.ceil((diag * 2) / stepY) + 2;
+    const contrastIsLightText = !isDarkColor(wm.color);
+    const dualStrength = isExtremeAntiAi ? 1.0 : 0.9;
+    const useOutline = wm.useStroke || prot.antiAiDualPolarity;
+    const autoStrokeAlpha = Math.min(
+      0.82,
+      opacityValue * (prot.antiAiDualPolarity ? dualStrength : 0.8)
+    );
+    const strokeColor =
+      wm.useStroke && wm.strokeColor
+        ? hexToRgba(wm.strokeColor, Math.min(1, opacityValue * 1.15))
+        : contrastIsLightText
+          ? `rgba(0, 0, 0, ${autoStrokeAlpha})`
+          : `rgba(255, 255, 255, ${autoStrokeAlpha})`;
 
-    for (let r = -rows; r <= rows; r++) {
-      const y = r * stepY;
-      const offsetX = staggered && Math.abs(r) % 2 === 1 ? stepX * 0.5 : 0;
-      const isAlt = Math.abs(r) % 2 === 1;
-      for (let c = -cols; c <= cols; c++) {
-        const x = c * stepX + offsetX;
-        if (Math.abs(x) > diag + stepX || Math.abs(y) > diag + stepY) continue;
-        ctx.save();
-        ctx.translate(x, y);
-        drawStampUnit(scaleMult, wm.opacity * opacityMult, isAlt);
-        ctx.restore();
+    // Fill: single color or a gradient spanning the text block
+    let fill: string | CanvasGradient = hexToRgba(wm.color, opacityValue);
+    if (isGradient) {
+      const a = (clampScale(wm.gradientAngle, 0, 0, 360) * Math.PI) / 180;
+      const gradW = Math.max(1, mainW, subW);
+      const halfLen =
+        (Math.abs(Math.cos(a)) * gradW + Math.abs(Math.sin(a)) * stampH) / 2;
+      const grad = targetCtx.createLinearGradient(
+        -Math.cos(a) * halfLen,
+        -Math.sin(a) * halfLen,
+        Math.cos(a) * halfLen,
+        Math.sin(a) * halfLen
+      );
+      grad.addColorStop(0, hexToRgba(wm.color, opacityValue));
+      grad.addColorStop(1, hexToRgba(wm.gradientColor as string, opacityValue));
+      fill = grad;
+    }
+    const subFill = wm.subColor ? hexToRgba(wm.subColor, opacityValue) : fill;
+
+    // Shadow: the user's shadow settings apply while "Đổ bóng" is on; the Anti-AI
+    // dual-polarity layer keeps its own automatic shadow when it is off.
+    if (wm.useShadow || prot.antiAiDualPolarity) {
+      const shadowAlpha = contrastIsLightText
+        ? Math.min(0.85, opacityValue * (isExtremeAntiAi ? 1.35 : 1.2))
+        : Math.min(0.8, opacityValue * (isExtremeAntiAi ? 1.1 : 0.95));
+      targetCtx.shadowColor =
+        wm.useShadow && wm.shadowColor
+          ? hexToRgba(wm.shadowColor, Math.min(0.85, opacityValue * (isExtremeAntiAi ? 1.35 : 1.2)))
+          : contrastIsLightText
+            ? `rgba(0, 0, 0, ${shadowAlpha})`
+            : `rgba(255, 255, 255, ${shadowAlpha})`;
+      targetCtx.shadowBlur =
+        wm.useShadow && typeof wm.shadowBlur === 'number'
+          ? Math.max(0, Math.min(30, wm.shadowBlur)) * baseScale
+          : Math.max(3, (isExtremeAntiAi ? 7 : 6) * baseScale);
+      if (
+        wm.useShadow &&
+        (typeof wm.shadowDistance === 'number' || typeof wm.shadowAngle === 'number')
+      ) {
+        const dist = clampScale(wm.shadowDistance, 1.5, 0, 24) * baseScale;
+        const ang = (clampScale(wm.shadowAngle, 90, 0, 360) * Math.PI) / 180;
+        targetCtx.shadowOffsetX = Math.cos(ang) * dist;
+        targetCtx.shadowOffsetY = Math.sin(ang) * dist;
+      } else {
+        targetCtx.shadowOffsetX = prot.antiAiDualPolarity
+          ? Math.max(0.8, (isExtremeAntiAi ? 1.2 : 1) * baseScale)
+          : 0;
+        targetCtx.shadowOffsetY = Math.max(1, 1.5 * baseScale);
+      }
+    } else {
+      targetCtx.shadowColor = 'transparent';
+      targetCtx.shadowBlur = 0;
+    }
+
+    targetCtx.fillStyle = fill;
+    targetCtx.strokeStyle = strokeColor;
+    targetCtx.lineWidth =
+      userStrokeWidth ??
+      Math.max(
+        1,
+        fontSize *
+          (isExtremeAntiAi && prot.antiAiDualPolarity
+            ? 0.072
+            : prot.antiAiDualPolarity
+              ? 0.055
+              : 0.045)
+      );
+
+    const activeLogoW = showLogo && logoImg ? fontSize * 2.2 * wm.logoScale : 0;
+    const activeLogoH =
+      showLogo && logoImg
+        ? (logoImg.naturalHeight / Math.max(1, logoImg.naturalWidth)) * activeLogoW
+        : 0;
+
+    const line2 = isAlternateRow && trackingLine ? trackingLine : subText;
+    const gapPx = showText && mainText.trim() && line2.trim() ? lineGapPx : 0;
+
+    let totalBlockH = 0;
+    if (showLogo) totalBlockH += activeLogoH + (showText ? fontSize * 0.28 : 0);
+    if (showText) {
+      if (mainText.trim()) totalBlockH += fontSize;
+      if (line2.trim()) totalBlockH += line2FontSize(isAlternateRow) * 1.45;
+      totalBlockH += gapPx;
+    }
+
+    let curY = -totalBlockH / 2;
+
+    if (showLogo && logoImg) {
+      targetCtx.save();
+      targetCtx.globalAlpha = opacityValue;
+      targetCtx.drawImage(logoImg, -activeLogoW / 2, curY, activeLogoW, activeLogoH);
+      targetCtx.restore();
+      curY += activeLogoH + (showText ? fontSize * 0.28 : 0);
+    }
+
+    if (showText) {
+      if (mainText.trim()) {
+        targetCtx.font = mainFont;
+        drawSpacedText(targetCtx, mainText, 0, curY + fontSize / 2, letterSpacing, useOutline);
+        curY += fontSize * 1.12 + gapPx;
+      }
+      if (line2.trim()) {
+        const l2Size = line2FontSize(isAlternateRow);
+        targetCtx.font = line2Font(isAlternateRow);
+        targetCtx.fillStyle = subFill;
+        targetCtx.lineWidth =
+          userStrokeWidth !== null
+            ? Math.max(0.5, userStrokeWidth * Math.min(1, l2Size / fontSize))
+            : Math.max(0.75, l2Size * 0.05);
+        drawSpacedText(targetCtx, line2, 0, curY + l2Size * 0.55, subLetterSpacing, useOutline);
       }
     }
-    ctx.restore();
+
+    targetCtx.restore();
   };
 
   const drawStampsOnto = (
@@ -986,85 +1019,6 @@ export async function renderProtectedCanvas(
     offX: number,
     offY: number
   ) => {
-    const prevDraw = (
-      scaleMultiplier: number,
-      opacityValue: number,
-      isAlternateRow: boolean
-    ) => {
-      targetCtx.save();
-      targetCtx.scale(scaleMultiplier, scaleMultiplier);
-      targetCtx.textAlign = 'center';
-      targetCtx.textBaseline = 'middle';
-
-      const contrastIsLightText = !isDarkColor(wm.color);
-      const fill = hexToRgba(wm.color, opacityValue);
-      const useOutline = wm.useStroke || prot.antiAiDualPolarity;
-      const dualStrength = isExtremeAntiAi ? 1.0 : 0.9;
-      const strokeColor = contrastIsLightText
-        ? `rgba(0, 0, 0, ${Math.min(0.82, opacityValue * (prot.antiAiDualPolarity ? dualStrength : 0.8))})`
-        : `rgba(255, 255, 255, ${Math.min(0.82, opacityValue * (prot.antiAiDualPolarity ? dualStrength : 0.8))})`;
-
-      if (wm.useShadow || prot.antiAiDualPolarity) {
-        targetCtx.shadowColor = contrastIsLightText
-          ? `rgba(0, 0, 0, ${Math.min(0.85, opacityValue * (isExtremeAntiAi ? 1.35 : 1.2))})`
-          : `rgba(255, 255, 255, ${Math.min(0.8, opacityValue * (isExtremeAntiAi ? 1.1 : 0.95))})`;
-        targetCtx.shadowBlur = Math.max(3, (isExtremeAntiAi ? 7 : 6) * baseScale);
-        targetCtx.shadowOffsetX = prot.antiAiDualPolarity ? Math.max(0.8, (isExtremeAntiAi ? 1.2 : 1) * baseScale) : 0;
-        targetCtx.shadowOffsetY = Math.max(1, 1.5 * baseScale);
-      } else {
-        targetCtx.shadowColor = 'transparent';
-        targetCtx.shadowBlur = 0;
-      }
-
-      targetCtx.fillStyle = fill;
-      targetCtx.strokeStyle = strokeColor;
-      targetCtx.lineWidth = Math.max(
-        1,
-        fontSize * (isExtremeAntiAi && prot.antiAiDualPolarity ? 0.072 : prot.antiAiDualPolarity ? 0.055 : 0.045)
-      );
-
-      const activeLogoW = showLogo && logoImg ? fontSize * 2.2 * wm.logoScale : 0;
-      const activeLogoH =
-        showLogo && logoImg
-          ? (logoImg.naturalHeight / Math.max(1, logoImg.naturalWidth)) * activeLogoW
-          : 0;
-
-      let totalBlockH = 0;
-      if (showLogo) totalBlockH += activeLogoH + (showText ? fontSize * 0.28 : 0);
-      if (showText) {
-        if (mainText.trim()) totalBlockH += fontSize;
-        const line2 = isAlternateRow && trackingLine ? trackingLine : subText;
-        if (line2.trim()) totalBlockH += line2FontSize(isAlternateRow) * 1.45;
-      }
-
-      let curY = -totalBlockH / 2;
-
-      if (showLogo && logoImg) {
-        targetCtx.save();
-        targetCtx.globalAlpha = opacityValue;
-        targetCtx.drawImage(logoImg, -activeLogoW / 2, curY, activeLogoW, activeLogoH);
-        targetCtx.restore();
-        curY += activeLogoH + (showText ? fontSize * 0.28 : 0);
-      }
-
-      if (showText) {
-        const line2 = isAlternateRow && trackingLine ? trackingLine : subText;
-        if (mainText.trim()) {
-          targetCtx.font = mainFont;
-          drawSpacedText(targetCtx, mainText, 0, curY + fontSize / 2, letterSpacing, useOutline);
-          curY += fontSize * 1.12;
-        }
-        if (line2.trim()) {
-          const l2Size = line2FontSize(isAlternateRow);
-          targetCtx.font = line2Font(isAlternateRow);
-          targetCtx.lineWidth = Math.max(0.75, l2Size * 0.05);
-          drawSpacedText(targetCtx, line2, 0, curY + l2Size * 0.55, subLetterSpacing, useOutline);
-        }
-      }
-
-      targetCtx.restore();
-    };
-
     const layer = (
       angleDeg: number,
       opacityMult: number,
@@ -1088,7 +1042,7 @@ export async function renderProtectedCanvas(
           if (Math.abs(x) > diag + stepX || Math.abs(y) > diag + stepY) continue;
           targetCtx.save();
           targetCtx.translate(x, y);
-          prevDraw(scaleMult, wm.opacity * opacityMult, isAlt);
+          paintStamp(targetCtx, scaleMult, wm.opacity * opacityMult, isAlt);
           targetCtx.restore();
         }
       }
@@ -1108,13 +1062,13 @@ export async function renderProtectedCanvas(
         targetCtx.save();
         targetCtx.translate(offX + imgW / 2, offY + imgH / 2);
         targetCtx.rotate((wm.angle * Math.PI) / 180);
-        prevDraw(1.72, Math.min(0.92, wm.opacity * 1.4), false);
+        paintStamp(targetCtx, 1.72, Math.min(0.92, wm.opacity * 1.4), false);
         targetCtx.restore();
       }
     }
   };
 
-  if (wm.avoidFaceEnabled && (showText || showLogo || maskGrid)) {
+  if (wm.avoidFaceEnabled && (showText || showLogo)) {
     const manualZone: DetectedFaceZone = {
       x: Math.max(0, Math.min(1, wm.avoidFaceX ?? 0.5)),
       y: Math.max(0, Math.min(1, wm.avoidFaceY ?? 0.42)),
@@ -1137,9 +1091,6 @@ export async function renderProtectedCanvas(
         const oCtx = overlayCanvas.getContext('2d');
         if (oCtx) {
           oCtx.clearRect(0, 0, imgW, imgH);
-          if (maskGrid) {
-            paintOverlayOnContext(oCtx, 0, 0, true);
-          }
           drawStampsOnto(oCtx, 0, 0);
 
           const strength = Math.max(0.2, Math.min(1, wm.avoidFaceClearStrength ?? 0.96));
@@ -1182,19 +1133,14 @@ export async function renderProtectedCanvas(
         releaseExportCanvas(overlayCanvas);
       }
     } else {
-      if (maskGrid) {
-        paintOverlayOnContext(ctx, borderPad, borderPad, true);
-      }
       drawStampsOnto(ctx, borderPad, borderPad);
     }
   } else {
-    void drawStampUnit;
-    void renderDiagonalLayer;
     drawStampsOnto(ctx, borderPad, borderPad);
   }
 
-  // 2. Subtle inner corner stamps (when proof border is off)
-  if (borderPad === 0 && (wm.showCornerStamp || wm.showPhotoCode)) {
+  // 2. Subtle inner copyright line in the bottom-left corner (when proof border is off)
+  if (borderPad === 0 && wm.showCornerStamp && wm.cornerText.trim()) {
     const stampFont = cornerFontPx;
     const stripH = Math.max(24, Math.round(32 * baseScale), Math.round(stampFont * 2.4));
     const grad = ctx.createLinearGradient(0, imgH - stripH * 1.9, 0, imgH);
@@ -1210,41 +1156,72 @@ export async function renderProtectedCanvas(
     ctx.shadowBlur = 4;
     ctx.fillStyle = 'rgba(244, 243, 239, 0.92)';
     ctx.textBaseline = 'bottom';
-
-    if (wm.showCornerStamp && wm.cornerText.trim()) {
-      ctx.font = `${italicPrefix}500 ${stampFont}px ${fontStack}`;
-      ctx.textAlign = 'left';
-      ctx.fillText(wm.cornerText.trim(), padX, imgH - padY);
-    }
-    if (wm.showPhotoCode && options.photoCode) {
-      ctx.font = `600 ${stampFont}px "JetBrains Mono", monospace`;
-      ctx.textAlign = 'right';
-      const maxCodeW = Math.max(80, Math.round(imgW * 0.58));
-      ctx.fillText(options.photoCode, imgW - padX, imgH - padY, maxCodeW);
-    }
+    ctx.font = `${italicPrefix}500 ${stampFont}px ${fontStack}`;
+    ctx.textAlign = 'left';
+    ctx.fillText(wm.cornerText.trim(), padX, imgH - padY);
   }
 
   ctx.restore();
 
-  // 3. Proof border footer metadata
-  if (borderPad > 0) {
-    const footerFont = cornerFontPx;
+  // 3. Proof border footer: copyright line
+  if (borderPad > 0 && wm.showCornerStamp && wm.cornerText.trim()) {
     const footerY = imgH + borderPad + footerExtra * 0.55;
+    ctx.save();
     ctx.fillStyle = 'rgba(244, 243, 239, 0.78)';
     ctx.textBaseline = 'middle';
+    ctx.font = `${italicPrefix}500 ${cornerFontPx}px ${fontStack}`;
+    ctx.textAlign = 'left';
+    ctx.fillText(wm.cornerText.trim(), borderPad, footerY);
+    ctx.restore();
+  }
 
-    if (wm.showCornerStamp && wm.cornerText.trim()) {
-      ctx.font = `${italicPrefix}500 ${footerFont}px ${fontStack}`;
-      ctx.textAlign = 'left';
-      ctx.fillText(wm.cornerText.trim(), borderPad, footerY);
-    }
-    if (wm.showPhotoCode && options.photoCode) {
-      ctx.font = `600 ${footerFont}px "JetBrains Mono", monospace`;
-      ctx.textAlign = 'right';
+  // 4. Original photo code ("In mã ảnh gốc"). One routine for the live preview,
+  // local save and Drive export, drawn last on a clean canvas state so no earlier
+  // layer (clip, shadow, alpha, blend mode) can hide it.
+  const photoCodeText = wm.showPhotoCode ? (options.photoCode || '').trim() : '';
+  if (photoCodeText) {
+    ctx.save();
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.shadowColor = 'transparent';
+    ctx.shadowBlur = 0;
+    ctx.shadowOffsetX = 0;
+    ctx.shadowOffsetY = 0;
+    ctx.font = `600 ${codeFontPx}px "JetBrains Mono", Consolas, "Courier New", monospace`;
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'right';
+    const maxCodeW = Math.max(80, Math.round(outW * 0.58));
+    if (borderPad > 0) {
       ctx.fillStyle = '#E5A93B';
-      const maxCodeW = Math.max(80, Math.round(outW * 0.58));
-      ctx.fillText(options.photoCode, outW - borderPad, footerY, maxCodeW);
+      ctx.fillText(
+        photoCodeText,
+        outW - borderPad,
+        imgH + borderPad + footerExtra * 0.55,
+        maxCodeW
+      );
+    } else {
+      const padX = Math.max(12, Math.round(18 * baseScale));
+      const padY = Math.max(10, Math.round(14 * baseScale));
+      const textW = Math.min(maxCodeW, ctx.measureText(photoCodeText).width);
+      const pillPadX = codeFontPx * 0.6;
+      const pillH = codeFontPx * 1.7;
+      const pillW = textW + pillPadX * 2;
+      const pillX = outW - padX - pillW;
+      const pillY = outH - padY - pillH;
+      const radius = pillH / 2;
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.58)';
+      ctx.beginPath();
+      ctx.moveTo(pillX + radius, pillY);
+      ctx.lineTo(pillX + pillW - radius, pillY);
+      ctx.arc(pillX + pillW - radius, pillY + radius, radius, -Math.PI / 2, Math.PI / 2);
+      ctx.lineTo(pillX + radius, pillY + pillH);
+      ctx.arc(pillX + radius, pillY + radius, radius, Math.PI / 2, (Math.PI * 3) / 2);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = 'rgba(244, 243, 239, 0.96)';
+      ctx.fillText(photoCodeText, pillX + pillW - pillPadX, pillY + pillH / 2, maxCodeW);
     }
+    ctx.restore();
   }
 
     return { width: outW, height: outH, detectedFaces: activeFaceZones };
@@ -1326,7 +1303,7 @@ export async function exportPhotoDataUrl(
     watermark,
     protection,
     photoCode: getOriginalPhotoCode(photo.name, photo.code),
-    targetMaxEdge: overrideMaxEdge ?? protection.maxEdge,
+    targetMaxEdge: overrideMaxEdge,
     photoEdit: photo.edit,
   });
   const format: ExportFormat =
@@ -1382,18 +1359,12 @@ export function estimateOutputBytesQuick(
     // Fallback when photo natural dimensions haven't been decoded yet
     let areaScale = 1;
     if (protection.resizeEnabled !== false) {
-      const mode = protection.resizeMode || 'maxEdge';
-      if (mode === 'percent') {
-        const pct = Math.max(0.1, Math.min(1, (protection.resizePercent || 100) / 100));
-        areaScale = pct * pct;
-      } else if (mode === 'exact') {
+      if (protection.resizeMode === 'exact') {
         const approxPixels = (protection.resizeWidth || 1200) * (protection.resizeHeight || 1200);
         areaScale = Math.max(0.05, Math.min(1.5, approxPixels / (4000 * 3000)));
       } else {
-        const edge = protection.maxEdge;
-        if (edge > 0) {
-          areaScale = Math.max(0.04, Math.min(1, Math.pow(edge / 4000, 2)));
-        }
+        const pct = Math.max(0.1, Math.min(1, (protection.resizePercent || 100) / 100));
+        areaScale = pct * pct;
       }
     }
     let codecFactor = 1;

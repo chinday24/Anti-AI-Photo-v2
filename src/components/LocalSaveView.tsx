@@ -25,6 +25,8 @@ import {
 import { ANTI_AI_LEVEL_CONFIG } from '../data/presets';
 import { ExportPreviewCard } from './ExportPreviewCard';
 import { ResizeControls } from './ResizeControls';
+import { ExportNamingPanel } from './ExportNamingPanel';
+import { DEFAULT_EXPORT_NAMING, type ExportNamingConfig } from '../utils/exportNaming';
 import {
   countLinkedPhotos,
   getLocalSourceInfo,
@@ -59,10 +61,12 @@ interface LocalSaveViewProps {
     mode: 'overwrite' | 'copy_to_folder';
     preserveOriginalName: boolean;
     keepOriginalExt: boolean;
+    naming?: ExportNamingConfig;
   }) => void;
   onDownloadZip: (options: {
     preserveOriginalName: boolean;
     keepOriginalExt: boolean;
+    naming?: ExportNamingConfig;
   }) => void;
   onCancelSave: () => void;
   onBackToStudio?: () => void;
@@ -164,6 +168,22 @@ export function LocalSaveView({
     return true;
   });
   const [confirmOverwriteOpen, setConfirmOverwriteOpen] = useState(false);
+  const [naming, setNaming] = useState<ExportNamingConfig>(() => {
+    try {
+      const raw = localStorage.getItem('antiai_export_naming_v1');
+      if (raw) return { ...DEFAULT_EXPORT_NAMING, ...(JSON.parse(raw) as Partial<ExportNamingConfig>) };
+    } catch {
+      // ignore
+    }
+    return { ...DEFAULT_EXPORT_NAMING };
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem('antiai_export_naming_v1', JSON.stringify(naming));
+    } catch {
+      // ignore
+    }
+  }, [naming]);
 
   useEffect(() => {
     try {
@@ -314,6 +334,7 @@ export function LocalSaveView({
         mode: 'copy_to_folder',
         preserveOriginalName: effectivePreserveName,
         keepOriginalExt: effectiveKeepExt,
+        naming,
       });
     }
   };
@@ -819,6 +840,16 @@ export function LocalSaveView({
               )}
             </section>
 
+            {mode === 'copy_to_folder' && (
+              <ExportNamingPanel
+                naming={naming}
+                onChange={(patch) => setNaming((prev) => ({ ...prev, ...patch }))}
+                photos={selectedPhotos}
+                albumTitle={album.title}
+                keepOriginalExt={effectiveKeepExt}
+              />
+            )}
+
             {/* Resize & Quality */}
             <section className="rounded-xl bg-[#111114] border border-white/[0.08] p-4 sm:p-5 space-y-4">
               <ResizeControls
@@ -1068,6 +1099,7 @@ export function LocalSaveView({
                     onDownloadZip({
                       preserveOriginalName: true,
                       keepOriginalExt: true,
+                      naming,
                     })
                   }
                   className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-3 rounded-lg bg-[#1C1C22] hover:bg-[#26262E] border border-white/[0.1] disabled:opacity-45 text-xs font-medium text-[#E4E4E7] transition-colors cursor-pointer"

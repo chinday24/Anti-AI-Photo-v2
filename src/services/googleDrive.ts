@@ -474,18 +474,52 @@ export async function setFolderPublicShare(
   await handleDriveResponse(permRes);
 }
 
+// Drive limits each appProperties entry (key + value) to 124 bytes of UTF-8.
+// Trim by bytes without splitting a character; optionally keep the extension.
+function truncateUtf8(value: string, maxBytes: number, keepExt = false): string {
+  const enc = new TextEncoder();
+  if (enc.encode(value).length <= maxBytes) return value;
+  const extMatch = keepExt ? value.match(/\.[A-Za-z0-9]{1,5}$/) : null;
+  const ext = extMatch ? extMatch[0] : '';
+  const stem = ext ? value.slice(0, -ext.length) : value;
+  const budget = maxBytes - enc.encode(ext).length;
+  let out = '';
+  let used = 0;
+  for (const ch of stem) {
+    const size = enc.encode(ch).length;
+    if (used + size > budget) break;
+    out += ch;
+    used += size;
+  }
+  return out + ext;
+}
+
 export async function uploadProtectedImage(
   accessToken: string,
   folderId: string,
   fileName: string,
   blob: Blob,
-  lockDownloadAndPrint: boolean
+  lockDownloadAndPrint: boolean,
+  origin?: { code?: string; originalName?: string }
 ): Promise<{ id: string; name: string; webViewLink?: string }> {
-  const metadata = {
+  // Remember the internal code + the real original file name on the Drive file
+  // itself so the gallery can show them after reload / folder switch, even when
+  // the uploaded file name had to be sanitized.
+  const appProperties: Record<string, string> = {};
+  if (origin?.code) {
+    appProperties.anban_code = truncateUtf8(origin.code, 60);
+  }
+  if (origin?.originalName) {
+    appProperties.anban_original_name = truncateUtf8(origin.originalName, 100, true);
+  }
+  const metadata: Record<string, unknown> = {
     name: fileName,
     parents: [folderId],
     copyRequiresWriterPermission: lockDownloadAndPrint,
   };
+  if (Object.keys(appProperties).length > 0) {
+    metadata.appProperties = appProperties;
+  }
 
   const form = new FormData();
   form.append(
@@ -745,7 +779,8 @@ async function runConcurrentBatchUpload(options: {
             targetFolderId,
             fileName,
             blob,
-            lockViewerDownload
+            lockViewerDownload,
+            { code: photo.code, originalName: photo.name }
           );
         }, abortSignal);
 
@@ -915,27 +950,39 @@ export async function listExportedAlbums(
     "mimeType='application/vnd.google-apps.folder' and appProperties has { key='anban_album' and value='true' } and trashed=false"
   );
   const fields = encodeURIComponent(
-    'files(id,name,webViewLink,createdTime,shared,parents,appProperties)'
+    'nextPageToken,files(id,name,webViewLink,createdTime,shared,parents,appProperties)'
   );
-  const res = await fetch(
-    `https://www.googleapis.com/drive/v3/files?q=${q}&orderBy=createdTime%20desc&pageSize=100&fields=${fields}`,
-    {
-      headers: { Authorization: `Bearer ${accessToken}` },
-    }
-  );
-  const data = await handleDriveResponse<{
-    files?: Array<{
-      id: string;
-      name: string;
-      webViewLink?: string;
-      createdTime?: string;
-      shared?: boolean;
-      parents?: string[];
-      appProperties?: Record<string, string>;
-    }>;
-  }>(res);
+  const allFolders: Array<{
+    id: string;
+    name: string;
+    webViewLink?: string;
+    createdTime?: string;
+    shared?: boolean;
+    parents?: string[];
+    appProperties?: Record<string, string>;
+  }> = [];
+  let pageToken: string | undefined;
+  let pages = 0;
+  do {
+    const tokenParam = pageToken
+      ? `&pageToken=${encodeURIComponent(pageToken)}`
+      : '';
+    const res = await fetch(
+      `https://www.googleapis.com/drive/v3/files?q=${q}&orderBy=createdTime%20desc&pageSize=100&fields=${fields}${tokenParam}`,
+      {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      }
+    );
+    const data = await handleDriveResponse<{
+      nextPageToken?: string;
+      files?: typeof allFolders;
+    }>(res);
+    allFolders.push(...(data.files ?? []));
+    pageToken = data.nextPageToken;
+    pages += 1;
+  } while (pageToken && pages < 100);
 
-  return (data.files ?? []).map((f) => {
+  return allFolders.map((f) => {
     const locationPath = f.appProperties?.anban_location;
     const monthKey =
       f.appProperties?.anban_month_key ||
@@ -1132,6 +1179,20 @@ export interface DriveFileItem {
   thumbnailLink?: string;
   webViewLink: string;
   copyRequiresWriterPermission: boolean;
+  /** Internal code (e.g. AB-2608). */
+  code?: string;
+  /** Original file name before upload (e.g. DSC_0001.jpg). */
+  originalName?: string;
+}
+
+// Files uploaded before original names were stored in appProperties are named
+// `<CODE>_<sanitized-original>.<ext>`; recover what we can from that pattern.
+function deriveCodeAndOriginal(
+  driveName: string
+): { code?: string; originalName?: string } {
+  const m = driveName.match(/^([A-Za-z]+-\d+)_(.+)$/);
+  if (!m) return {};
+  return { code: m[1], originalName: m[2] };
 }
 
 export async function listFilesInFolder(
@@ -1142,38 +1203,61 @@ export async function listFilesInFolder(
     `'${folderId}' in parents and trashed=false`
   );
   const fields = encodeURIComponent(
-    'files(id,name,mimeType,size,createdTime,thumbnailLink,webViewLink,copyRequiresWriterPermission)'
+    'nextPageToken,files(id,name,mimeType,size,createdTime,thumbnailLink,webViewLink,copyRequiresWriterPermission,appProperties)'
   );
-  const res = await fetch(
-    `https://www.googleapis.com/drive/v3/files?q=${q}&orderBy=createdTime%20desc&pageSize=100&fields=${fields}`,
-    {
-      headers: { Authorization: `Bearer ${accessToken}` },
-    }
-  );
-  const data = await handleDriveResponse<{
-    files?: Array<{
-      id: string;
-      name: string;
-      mimeType: string;
-      size?: string;
-      createdTime?: string;
-      thumbnailLink?: string;
-      webViewLink?: string;
-      copyRequiresWriterPermission?: boolean;
-    }>;
-  }>(res);
+  const allFiles: Array<{
+    id: string;
+    name: string;
+    mimeType: string;
+    size?: string;
+    createdTime?: string;
+    thumbnailLink?: string;
+    webViewLink?: string;
+    copyRequiresWriterPermission?: boolean;
+    appProperties?: Record<string, string>;
+  }> = [];
+  let pageToken: string | undefined;
+  let pages = 0;
+  do {
+    const tokenParam = pageToken
+      ? `&pageToken=${encodeURIComponent(pageToken)}`
+      : '';
+    const res = await fetch(
+      `https://www.googleapis.com/drive/v3/files?q=${q}&orderBy=createdTime%20desc&pageSize=100&fields=${fields}${tokenParam}`,
+      {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      }
+    );
+    const data = await handleDriveResponse<{
+      nextPageToken?: string;
+      files?: typeof allFiles;
+    }>(res);
+    allFiles.push(...(data.files ?? []));
+    pageToken = data.nextPageToken;
+    pages += 1;
+  } while (pageToken && pages < 100);
 
-  return (data.files ?? []).map((f) => ({
-    id: f.id,
-    name: f.name,
-    mimeType: f.mimeType,
-    sizeBytes: f.size ? parseInt(f.size, 10) || 0 : 0,
-    createdTime: f.createdTime,
-    thumbnailLink: f.thumbnailLink,
-    webViewLink:
-      f.webViewLink || `https://drive.google.com/file/d/${f.id}/view`,
-    copyRequiresWriterPermission: Boolean(f.copyRequiresWriterPermission),
-  }));
+  return allFiles.map((f) => {
+    const derived =
+      f.mimeType === 'application/vnd.google-apps.folder'
+        ? {}
+        : deriveCodeAndOriginal(f.name);
+    const storedCode = f.appProperties?.anban_code;
+    const storedOriginal = f.appProperties?.anban_original_name;
+    return {
+      id: f.id,
+      name: f.name,
+      mimeType: f.mimeType,
+      sizeBytes: f.size ? parseInt(f.size, 10) || 0 : 0,
+      createdTime: f.createdTime,
+      thumbnailLink: f.thumbnailLink,
+      webViewLink:
+        f.webViewLink || `https://drive.google.com/file/d/${f.id}/view`,
+      copyRequiresWriterPermission: Boolean(f.copyRequiresWriterPermission),
+      code: storedCode || derived.code,
+      originalName: storedOriginal || derived.originalName,
+    };
+  });
 }
 
 export async function deleteDriveFile(

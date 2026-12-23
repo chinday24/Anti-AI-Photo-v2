@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   ChevronRight,
@@ -60,6 +60,23 @@ interface BreadcrumbNode {
 
 const FOLDER_MIME = 'application/vnd.google-apps.folder';
 
+// Last known contents per Drive folder. Lets the gallery paint instantly when a
+// folder (or the whole Kho ảnh tab) is reopened, while a single background
+// refresh brings it up to date. Memory only: Drive stays the source of truth.
+const folderEntriesCache = new Map<string, DriveFileItem[]>();
+
+// thumbnailLink is intentionally excluded: Drive returns a freshly signed URL on
+// every request, which would make identical content look "changed" and re-render
+// (flicker) all thumbnails.
+function entriesSignature(items: DriveFileItem[]): string {
+  return items
+    .map(
+      (f) =>
+        `${f.id}|${f.name}|${f.sizeBytes}|${f.code ?? ''}|${f.originalName ?? ''}|${f.copyRequiresWriterPermission ? 1 : 0}`
+    )
+    .join('\n');
+}
+
 export function DriveManagerView({
   folders,
   foldersLoading,
@@ -83,6 +100,7 @@ export function DriveManagerView({
   const [breadcrumbs, setBreadcrumbs] = useState<BreadcrumbNode[]>([]);
 
   const [entries, setEntries] = useState<DriveFileItem[]>([]);
+  const [entriesFolderId, setEntriesFolderId] = useState<string | null>(null);
   const [filesLoading, setFilesLoading] = useState(false);
   const [filesError, setFilesError] = useState<string | null>(null);
   const [selectedFileIds, setSelectedFileIds] = useState<string[]>([]);
@@ -140,44 +158,82 @@ export function DriveManagerView({
   const currentNode =
     breadcrumbs.length > 0 ? breadcrumbs[breadcrumbs.length - 1] : null;
 
-  const subfolders = entries.filter((item) => item.mimeType === FOLDER_MIME);
-  const imageFiles = entries.filter((item) => item.mimeType !== FOLDER_MIME);
-
-  const loadFolderContents = useCallback(
-    async (folderId: string) => {
-      const token = await ensureDriveAccessToken();
-      if (!token) {
-        onAuthExpired('Phiên kết nối Drive cần làm mới. Bấm Kết nối lại Drive (1 chạm) để tiếp tục.');
-        return;
-      }
-      setFilesLoading(true);
-      setFilesError(null);
-      setSelectedFileIds([]);
-      try {
-        const items = await listFilesInFolder(token, folderId);
-        setEntries(items);
-      } catch (err) {
-        if (err instanceof DriveAuthError) {
-          onAuthExpired(err.message);
-        } else {
-          setFilesError(
-            err instanceof Error
-              ? err.message
-              : 'Không thể tải danh sách file trong thư mục.'
-          );
-        }
-      } finally {
-        setFilesLoading(false);
-      }
-    },
-    [onAuthExpired]
+  // Only show entries that belong to the folder currently being viewed.
+  const visibleEntries = useMemo(
+    () => (entriesFolderId === currentNode?.id ? entries : []),
+    [entries, entriesFolderId, currentNode?.id]
+  );
+  const showSkeleton = filesLoading && entriesFolderId !== currentNode?.id;
+  const subfolders = useMemo(
+    () => visibleEntries.filter((item) => item.mimeType === FOLDER_MIME),
+    [visibleEntries]
+  );
+  const imageFiles = useMemo(
+    () => visibleEntries.filter((item) => item.mimeType !== FOLDER_MIME),
+    [visibleEntries]
   );
 
+  // Keep the per-folder cache in sync with local edits (e.g. deletions).
   useEffect(() => {
-    if (currentNode?.id) {
-      void loadFolderContents(currentNode.id);
+    if (entriesFolderId) folderEntriesCache.set(entriesFolderId, entries);
+  }, [entries, entriesFolderId]);
+
+  // Callbacks from the parent are created inline on every App render. Keep the
+  // latest ones in refs so the loader below has a stable identity and the
+  // folder-loading effect only re-runs when the folder actually changes.
+  const onAuthExpiredRef = useRef(onAuthExpired);
+  onAuthExpiredRef.current = onAuthExpired;
+  const loadSeqRef = useRef(0);
+
+  const loadFolderContents = useCallback(async (folderId: string) => {
+    const seq = ++loadSeqRef.current;
+    const token = await ensureDriveAccessToken();
+    if (seq !== loadSeqRef.current) return;
+    if (!token) {
+      onAuthExpiredRef.current(
+        'Phiên kết nối Drive cần làm mới. Bấm Kết nối lại Drive (1 chạm) để tiếp tục.'
+      );
+      return;
     }
-  }, [currentNode?.id, loadFolderContents]);
+    setFilesLoading(true);
+    setFilesError(null);
+    try {
+      const items = await listFilesInFolder(token, folderId);
+      if (seq !== loadSeqRef.current) return; // a newer request superseded this one
+      folderEntriesCache.set(folderId, items);
+      setEntries((prev) =>
+        entriesSignature(prev) === entriesSignature(items) ? prev : items
+      );
+      setEntriesFolderId(folderId);
+    } catch (err) {
+      if (seq !== loadSeqRef.current) return;
+      if (err instanceof DriveAuthError) {
+        onAuthExpiredRef.current(err.message);
+      } else {
+        setFilesError(
+          err instanceof Error
+            ? err.message
+            : 'Không thể tải danh sách file trong thư mục.'
+        );
+      }
+    } finally {
+      if (seq === loadSeqRef.current) setFilesLoading(false);
+    }
+  }, []);
+
+  const currentNodeId = currentNode?.id ?? null;
+  useEffect(() => {
+    if (!currentNodeId) return;
+    // Folder changed: drop selection, show cached content immediately (no blank
+    // grid) and refresh it once in the background.
+    setSelectedFileIds([]);
+    const cached = folderEntriesCache.get(currentNodeId);
+    if (cached) {
+      setEntries(cached);
+      setEntriesFolderId(currentNodeId);
+    }
+    void loadFolderContents(currentNodeId);
+  }, [currentNodeId, loadFolderContents]);
 
   const handleSelectRoot = (folder: DriveAlbumItem) => {
     setSelectedRootId(folder.id);
@@ -406,7 +462,7 @@ export function DriveManagerView({
         )}
 
         <div className="flex-1 overflow-y-auto studio-scroll p-2.5 space-y-1.5">
-          {foldersLoading ? (
+          {foldersLoading && folders.length === 0 ? (
             <div className="space-y-2 p-1">
               {[1, 2, 3, 4].map((k) => (
                 <div
@@ -578,7 +634,7 @@ export function DriveManagerView({
                   })}
                 </nav>
                 <div className="text-xs text-[#A1A1AA] tabular-nums">
-                  {filesLoading
+                  {showSkeleton
                     ? 'Đang tải nội dung...'
                     : `${subfolders.length} thư mục con · ${imageFiles.length} file ảnh`}
                 </div>
@@ -717,7 +773,7 @@ export function DriveManagerView({
                 </div>
               )}
 
-              {filesLoading ? (
+              {showSkeleton ? (
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
                   {[1, 2, 3, 4].map((k) => (
                     <div
@@ -837,9 +893,23 @@ export function DriveManagerView({
                                 <div className="min-w-0">
                                   <div
                                     className="text-xs font-medium text-[#F4F3EF] truncate"
-                                    title={file.name}
+                                    title={
+                                      file.code && file.originalName
+                                        ? `${file.code} | ${file.originalName}`
+                                        : file.name
+                                    }
                                   >
-                                    {file.name}
+                                    {file.code && file.originalName ? (
+                                      <>
+                                        <span className="font-mono text-[#E5A93B]">
+                                          {file.code}
+                                        </span>
+                                        <span className="text-[#71717A]"> | </span>
+                                        <span>{file.originalName}</span>
+                                      </>
+                                    ) : (
+                                      file.name
+                                    )}
                                   </div>
                                   <div className="text-[11px] font-mono text-[#71717A] tabular-nums mt-0.5">
                                     {formatBytes(file.sizeBytes)}

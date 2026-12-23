@@ -48,6 +48,30 @@ export const DEFAULT_WATERMARK: WatermarkConfig = {
   avoidFaceApplyToGrid: true,
 };
 
+/**
+ * Optional text-style fields introduced after the first release. Applying a
+ * preset spreads this first so style left over from a previous preset (gradient,
+ * custom outline...) never leaks into a preset that does not define it.
+ */
+export const WATERMARK_STYLE_RESET: Partial<WatermarkConfig> = {
+  photoCodeFontSize: undefined,
+  colorMode: undefined,
+  gradientColor: undefined,
+  gradientAngle: undefined,
+  fontWeightValue: undefined,
+  subFontWeightValue: undefined,
+  subColor: undefined,
+  showSubtext: undefined,
+  subLetterSpacing: undefined,
+  lineSpacing: undefined,
+  strokeColor: undefined,
+  strokeWidth: undefined,
+  shadowColor: undefined,
+  shadowBlur: undefined,
+  shadowDistance: undefined,
+  shadowAngle: undefined,
+};
+
 export const FACE_ZONE_PRESETS = {
   baby_seated: {
     label: 'Bé ngồi (2:3)',
@@ -135,8 +159,7 @@ export const ANTI_AI_LEVEL_CONFIG = {
 export const DEFAULT_PROTECTION: ProtectionConfig = {
   resizeEnabled: true,
   compressEnabled: true,
-  resizeMode: 'maxEdge',
-  maxEdge: 1400,
+  resizeMode: 'percent',
   resizeWidth: 1200,
   resizeHeight: 1200,
   resizePercent: 50,
@@ -186,7 +209,6 @@ export const BUILTIN_PRESETS: WatermarkPreset[] = [
       color: '#FFFFFF',
     },
     protection: {
-      maxEdge: 1400,
       quality: 0.78,
       antiInpaintGrid: false,
     },
@@ -208,7 +230,6 @@ export const BUILTIN_PRESETS: WatermarkPreset[] = [
       color: '#FFFFFF',
     },
     protection: {
-      maxEdge: 1000,
       quality: 0.68,
       antiInpaintGrid: true,
       antiInpaintIntensity: 0.08,
@@ -232,7 +253,6 @@ export const BUILTIN_PRESETS: WatermarkPreset[] = [
       color: '#FFFFFF',
     },
     protection: {
-      maxEdge: 1600,
       quality: 0.82,
       antiInpaintGrid: false,
     },
@@ -254,7 +274,6 @@ export const BUILTIN_PRESETS: WatermarkPreset[] = [
       color: '#F5E6C4',
     },
     protection: {
-      maxEdge: 1200,
       quality: 0.76,
       antiInpaintGrid: true,
       antiInpaintIntensity: 0.04,
@@ -268,4 +287,17 @@ export const COLOR_SWATCHES = [
   { label: 'Vàng đồng', value: '#E5A93B' },
   { label: 'Xám bạc', value: '#D4D4D8' },
   { label: 'Đen', value: '#111111' },
+  { label: 'Đỏ', value: '#EF4444' },
+  { label: 'Hồng', value: '#F472B6' },
+  { label: 'Cam', value: '#F97316' },
+  { label: 'Xanh lá', value: '#22C55E' },
+  { label: 'Xanh dương', value: '#3B82F6' },
+  { label: 'Tím', value: '#A855F7' },
+];
+
+export const GRADIENT_PRESETS: Array<{ label: string; from: string; to: string }> = [
+  { label: 'Vàng kim', from: '#F5E6C4', to: '#E5A93B' },
+  { label: 'Hoàng hôn', from: '#F97316', to: '#F472B6' },
+  { label: 'Đại dương', from: '#3B82F6', to: '#22D3EE' },
+  { label: 'Bạc', from: '#FFFFFF', to: '#A1A1AA' },
 ];

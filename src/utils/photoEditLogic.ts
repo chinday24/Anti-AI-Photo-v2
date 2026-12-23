@@ -4,6 +4,7 @@ import type {
   LipMask,
   PhotoCropRect,
   PhotoEditConfig,
+  WhiteBalanceMode,
 } from '../types/studio';
 
 export const FULL_CROP: PhotoCropRect = { x: 0, y: 0, w: 1, h: 1 };
@@ -37,6 +38,21 @@ export const DEFAULT_PHOTO_EDIT: PhotoEditConfig = {
   autoLipGloss: 0.25,
   strokes: [],
 };
+
+export const WHITE_BALANCE_OPTIONS: {
+  id: WhiteBalanceMode;
+  name: string;
+  temperature: number;
+  tint: number;
+}[] = [
+  { id: 'as_shot', name: 'As Shot', temperature: 0, tint: 0 },
+  { id: 'auto', name: 'Auto', temperature: 0, tint: 0 }, // values computed from the image
+  { id: 'daylight', name: 'Daylight', temperature: 8, tint: 4 },
+  { id: 'cloudy', name: 'Cloudy', temperature: 18, tint: 8 },
+  { id: 'shade', name: 'Shade', temperature: 28, tint: 10 },
+  { id: 'tungsten', name: 'Tungsten', temperature: -42, tint: -4 },
+  { id: 'fluorescent', name: 'Fluorescent', temperature: -18, tint: 22 },
+];
 
 export interface ColorPresetOption {
   id: string;
@@ -1133,7 +1149,7 @@ export function detectAutoSpotsInRgba(
   if (width < 24 || height < 24 || rgba.length < width * height * 4) return [];
 
   const sensitivity = Math.max(0, Math.min(100, options.sensitivity ?? 55));
-  const includeBackdropDust = options.includeBackdropDust ?? true;
+  const includeBackdropDust = options.includeBackdropDust ?? false;
   const maxSpots = Math.max(1, Math.min(80, options.maxSpots ?? 36));
   const maxDim = Math.max(width, height);
 

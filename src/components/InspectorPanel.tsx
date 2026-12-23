@@ -17,10 +17,12 @@ import {
 } from 'lucide-react';
 import {
   ANTI_AI_LEVEL_CONFIG,
-  COLOR_SWATCHES,
   FACE_ZONE_PRESETS,
+  GRADIENT_PRESETS,
 } from '../data/presets';
 import { warmupFaceDetector } from '../services/faceDetector';
+import { hexToRgb } from '../utils/colorUtils';
+import { ColorField } from './ColorField';
 import { ResizeControls } from './ResizeControls';
 import type {
   AntiAiLevel,
@@ -72,7 +74,16 @@ const DEFAULT_OPEN_SECTIONS = {
   grid: false,
   face: true,
   style: false,
+  wmText: true,
+  wmColor: true,
+  wmEffects: false,
 };
+
+function isDarkHex(hex: string): boolean {
+  const rgb = hexToRgb(hex);
+  if (!rgb) return false;
+  return 0.299 * rgb.r + 0.587 * rgb.g + 0.114 * rgb.b < 128;
+}
 
 function loadInspectorPrefs(): {
   tab: 'watermark' | 'antiai' | 'export';
@@ -125,6 +136,7 @@ export function InspectorPanel({
   );
   const [presetName, setPresetName] = useState('');
   const [showSavePreset, setShowSavePreset] = useState(false);
+  const [showFavSave, setShowFavSave] = useState(false);
   const [openSections, setOpenSections] = useState(
     () => loadInspectorPrefs().openSections
   );
@@ -182,6 +194,463 @@ export function InspectorPanel({
       antiAiDualPolarity: preset.antiAiDualPolarity,
     });
     onNotify(`Đã chuyển chế độ Anti-AI sang mức "${preset.label}".`, 'info');
+  };
+
+  const handleSaveFavoriteSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = presetName.trim();
+    if (!cleaned) return;
+    onSavePreset(cleaned);
+    setPresetName('');
+    setShowFavSave(false);
+  };
+
+  // Single Watermark editor: content, color and effects. Everything is stored in
+  // the one WatermarkConfig that the live preview and every export render from.
+  const renderWatermarkSettings = () => {
+    const isGradient = watermark.colorMode === 'gradient';
+    const mainWeight =
+      watermark.fontWeightValue ?? (watermark.fontWeight === 'bold' ? 700 : 500);
+    const subWeight = watermark.subFontWeightValue ?? 500;
+    const showSub = watermark.showSubtext !== false;
+    const autoContrast = isDarkHex(watermark.color) ? '#FFFFFF' : '#000000';
+    const subLetterDefault = Math.max(1, Math.round(watermark.letterSpacing * 0.65 * 2) / 2);
+    const favorites = presets.filter((p) => p.isCustom);
+
+    return (
+      <section className="space-y-2.5">
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0">
+            <h3 className="text-[13px] font-semibold text-[#F4F3EF]">
+              Thiết lập Watermark
+            </h3>
+            <p className="text-[11px] text-[#71717A] mt-0.5 leading-relaxed">
+              Mọi thay đổi hiện trực tiếp trên ảnh xem trước và giống ảnh xuất.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowFavSave((v) => !v)}
+            className="inline-flex items-center gap-1 text-[11px] text-[#E5A93B] hover:text-[#F0B84F] cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <BookmarkPlus className="w-3 h-3" />
+            <span>Lưu mẫu yêu thích</span>
+          </button>
+        </div>
+
+        {showFavSave && (
+          <form onSubmit={handleSaveFavoriteSubmit} className="flex items-center gap-2">
+            <input
+              type="text"
+              value={presetName}
+              onChange={(e) => setPresetName(e.target.value)}
+              placeholder="Tên mẫu yêu thích..."
+              className="flex-1 min-w-0 px-3 py-1.5 rounded-md bg-[#0B0B0C] border border-white/[0.14] text-xs text-[#F4F3EF] placeholder:text-[#71717A]"
+            />
+            <button
+              type="submit"
+              className="px-3 py-1.5 rounded-md bg-[#E5A93B] text-[#0B0B0C] text-xs font-semibold cursor-pointer whitespace-nowrap"
+            >
+              Lưu
+            </button>
+          </form>
+        )}
+
+        {favorites.length > 0 && (
+          <div className="flex flex-wrap gap-1.5">
+            {favorites.map((preset) => (
+              <div
+                key={preset.id}
+                className="inline-flex items-center rounded-full bg-[#19191D] border border-white/[0.08] overflow-hidden"
+              >
+                <button
+                  type="button"
+                  onClick={() => onApplyPreset(preset)}
+                  title={`Áp dụng mẫu "${preset.name}"`}
+                  className="pl-2.5 pr-1.5 py-1 text-[11px] text-[#E4E4E7] hover:text-[#E5A93B] cursor-pointer max-w-[140px] truncate"
+                >
+                  {preset.name}
+                </button>
+                <button
+                  type="button"
+                  aria-label={`Xoá mẫu ${preset.name}`}
+                  onClick={() => onDeletePreset(preset.id)}
+                  className="pr-2 pl-0.5 py-1 text-[#71717A] hover:text-red-400 cursor-pointer"
+                >
+                  <Trash2 className="w-3 h-3" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* Text content */}
+        <CollapsibleSection
+          title="Nội dung chữ"
+          open={openSections.wmText}
+          onToggle={() => toggleSection('wmText')}
+          icon={<Type className="w-3.5 h-3.5 text-[#E5A93B]" />}
+        >
+          <div className="space-y-1">
+            <label className="block text-xs text-[#A1A1AA]">Dòng chữ chính</label>
+            <input
+              type="text"
+              value={watermark.text}
+              onChange={(e) => onChangeWatermark({ text: e.target.value })}
+              placeholder="© Tên Studio của bạn"
+              className="w-full px-3 py-2 rounded-md bg-[#0B0B0C] border border-white/[0.12] text-sm text-[#F4F3EF] placeholder:text-[#71717A]"
+            />
+          </div>
+
+          <div className="space-y-1">
+            <label className="flex items-center justify-between gap-2 text-xs text-[#A1A1AA] cursor-pointer">
+              <span>Dòng chữ phụ</span>
+              <span className="inline-flex items-center gap-1.5 text-[#D4D4D8]">
+                <input
+                  type="checkbox"
+                  checked={showSub}
+                  onChange={(e) =>
+                    onChangeWatermark({ showSubtext: e.target.checked ? undefined : false })
+                  }
+                  className="accent-[#E5A93B]"
+                />
+                <span>Hiện</span>
+              </span>
+            </label>
+            <input
+              type="text"
+              value={watermark.subtext}
+              disabled={!showSub}
+              onChange={(e) => onChangeWatermark({ subtext: e.target.value })}
+              placeholder="Bản xem trước · Không sao chép"
+              className="w-full px-3 py-2 rounded-md bg-[#0B0B0C] border border-white/[0.12] text-xs text-[#F4F3EF] placeholder:text-[#71717A] disabled:opacity-40"
+            />
+          </div>
+
+          <div className="flex items-center gap-4">
+            <label className="flex items-center gap-2 text-xs text-[#D4D4D8] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={watermark.uppercase}
+                onChange={(e) => onChangeWatermark({ uppercase: e.target.checked })}
+                className="accent-[#E5A93B]"
+              />
+              <span>Chữ in hoa</span>
+            </label>
+            <label className="flex items-center gap-2 text-xs text-[#D4D4D8] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={Boolean(watermark.fontItalic)}
+                onChange={(e) => onChangeWatermark({ fontItalic: e.target.checked })}
+                className="accent-[#E5A93B]"
+              />
+              <span>In nghiêng</span>
+            </label>
+          </div>
+
+          <div className="space-y-1">
+            <label className="block text-xs text-[#A1A1AA]">Phông chữ (hỗ trợ tiếng Việt)</label>
+            <select
+              value={watermark.fontFamily ?? 'jakarta'}
+              onChange={(e) =>
+                onChangeWatermark({ fontFamily: e.target.value as WatermarkFontFamily })
+              }
+              className="w-full px-3 py-2 rounded-md bg-[#0B0B0C] border border-white/[0.12] text-xs text-[#F4F3EF] cursor-pointer"
+            >
+              {WATERMARK_FONT_OPTIONS.map((f) => (
+                <option key={f.id} value={f.id}>
+                  {f.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="pt-1 text-[11px] font-semibold text-[#D4D4D8]">Dòng chính</div>
+          <SliderRow
+            label="Kích thước"
+            value={watermark.fontSize}
+            min={10}
+            max={96}
+            step={1}
+            display={`${watermark.fontSize} px`}
+            onChange={(v) => onChangeWatermark({ fontSize: v })}
+          />
+          <SliderRow
+            label="Độ đậm (Font Weight)"
+            value={mainWeight}
+            min={100}
+            max={900}
+            step={100}
+            display={`${mainWeight}`}
+            onChange={(v) =>
+              onChangeWatermark({
+                fontWeightValue: v,
+                fontWeight: v >= 600 ? 'bold' : 'normal',
+              })
+            }
+          />
+          <SliderRow
+            label="Khoảng cách ký tự"
+            value={watermark.letterSpacing}
+            min={0}
+            max={12}
+            step={0.5}
+            display={`${watermark.letterSpacing}`}
+            onChange={(v) => onChangeWatermark({ letterSpacing: v })}
+          />
+
+          <div className={`space-y-2.5 ${showSub ? '' : 'opacity-40 pointer-events-none'}`}>
+            <div className="pt-1 text-[11px] font-semibold text-[#D4D4D8]">Dòng phụ</div>
+            <SliderRow
+              label="Kích thước (so với dòng chính)"
+              value={watermark.subFontScale ?? DEFAULT_SUB_FONT_SCALE}
+              min={0.2}
+              max={1.2}
+              step={0.02}
+              display={`${Math.round((watermark.subFontScale ?? DEFAULT_SUB_FONT_SCALE) * 100)}%`}
+              onChange={(v) => onChangeWatermark({ subFontScale: v })}
+            />
+            <SliderRow
+              label="Độ đậm (Font Weight)"
+              value={subWeight}
+              min={100}
+              max={900}
+              step={100}
+              display={`${subWeight}`}
+              onChange={(v) => onChangeWatermark({ subFontWeightValue: v })}
+            />
+            <SliderRow
+              label="Khoảng cách ký tự"
+              value={watermark.subLetterSpacing ?? subLetterDefault}
+              min={0}
+              max={12}
+              step={0.5}
+              display={`${watermark.subLetterSpacing ?? subLetterDefault}`}
+              onChange={(v) => onChangeWatermark({ subLetterSpacing: v })}
+            />
+          </div>
+
+          <SliderRow
+            label="Khoảng cách giữa hai dòng"
+            value={watermark.lineSpacing ?? 0}
+            min={-0.5}
+            max={2}
+            step={0.05}
+            display={`${(watermark.lineSpacing ?? 0) > 0 ? '+' : ''}${(watermark.lineSpacing ?? 0).toFixed(2)}`}
+            onChange={(v) => onChangeWatermark({ lineSpacing: v })}
+          />
+        </CollapsibleSection>
+
+        {/* Color */}
+        <CollapsibleSection
+          title="Màu sắc & độ trong suốt"
+          open={openSections.wmColor}
+          onToggle={() => toggleSection('wmColor')}
+          badge={isGradient ? 'Gradient' : watermark.color.toUpperCase()}
+        >
+          <SliderRow
+            label="Độ trong suốt"
+            value={watermark.opacity}
+            min={0.06}
+            max={0.9}
+            step={0.01}
+            display={`${Math.round(watermark.opacity * 100)}%`}
+            onChange={(v) => onChangeWatermark({ opacity: v })}
+          />
+
+          <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-[#0B0B0C] border border-white/[0.06]">
+            {[
+              { id: false, label: 'Màu đơn' },
+              { id: true, label: 'Gradient' },
+            ].map((opt) => (
+              <button
+                key={opt.label}
+                type="button"
+                onClick={() =>
+                  onChangeWatermark(
+                    opt.id
+                      ? {
+                          colorMode: 'gradient',
+                          gradientColor: watermark.gradientColor ?? '#E5A93B',
+                        }
+                      : { colorMode: undefined }
+                  )
+                }
+                className={`py-1.5 rounded text-xs font-medium transition-colors cursor-pointer ${
+                  isGradient === opt.id
+                    ? 'bg-[#222227] text-[#F4F3EF]'
+                    : 'text-[#A1A1AA] hover:text-[#F4F3EF]'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          <ColorField
+            label={isGradient ? 'Màu đầu' : 'Màu chữ'}
+            value={watermark.color}
+            onChange={(hex) => onChangeWatermark({ color: hex })}
+          />
+
+          {isGradient && (
+            <>
+              <ColorField
+                label="Màu cuối"
+                value={watermark.gradientColor ?? '#E5A93B'}
+                onChange={(hex) => onChangeWatermark({ gradientColor: hex })}
+              />
+              <div className="flex flex-wrap gap-1.5">
+                {GRADIENT_PRESETS.map((g) => (
+                  <button
+                    key={g.label}
+                    type="button"
+                    title={g.label}
+                    onClick={() =>
+                      onChangeWatermark({
+                        colorMode: 'gradient',
+                        color: g.from,
+                        gradientColor: g.to,
+                      })
+                    }
+                    className="h-6 px-2 rounded-full border border-white/20 text-[10px] font-semibold text-black/80 cursor-pointer"
+                    style={{
+                      backgroundImage: `linear-gradient(90deg, ${g.from}, ${g.to})`,
+                    }}
+                  >
+                    {g.label}
+                  </button>
+                ))}
+              </div>
+              <SliderRow
+                label="Hướng chuyển màu"
+                value={watermark.gradientAngle ?? 0}
+                min={0}
+                max={360}
+                step={5}
+                display={`${watermark.gradientAngle ?? 0}°`}
+                onChange={(v) => onChangeWatermark({ gradientAngle: v })}
+              />
+            </>
+          )}
+
+          <div className={`space-y-2 ${showSub ? '' : 'opacity-40 pointer-events-none'}`}>
+            <label className="flex items-center gap-2 text-xs text-[#D4D4D8] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={Boolean(watermark.subColor)}
+                onChange={(e) =>
+                  onChangeWatermark({
+                    subColor: e.target.checked ? watermark.color : undefined,
+                  })
+                }
+                className="accent-[#E5A93B]"
+              />
+              <span>Dòng phụ dùng màu riêng</span>
+            </label>
+            {watermark.subColor && (
+              <ColorField
+                label="Màu dòng phụ"
+                value={watermark.subColor}
+                onChange={(hex) => onChangeWatermark({ subColor: hex })}
+              />
+            )}
+          </div>
+        </CollapsibleSection>
+
+        {/* Effects: each one switches on/off independently */}
+        <CollapsibleSection
+          title="Viền & đổ bóng"
+          open={openSections.wmEffects}
+          onToggle={() => toggleSection('wmEffects')}
+          badge={`${watermark.useStroke ? 'Viền' : '—'} · ${watermark.useShadow ? 'Bóng' : '—'}`}
+        >
+          <label className="flex items-center gap-2 text-xs text-[#F4F3EF] cursor-pointer">
+            <input
+              type="checkbox"
+              checked={watermark.useStroke}
+              onChange={(e) => onChangeWatermark({ useStroke: e.target.checked })}
+              className="accent-[#E5A93B]"
+            />
+            <span>Viền chữ</span>
+          </label>
+          {watermark.useStroke && (
+            <div className="space-y-2.5 pl-1">
+              <ColorField
+                label="Màu viền"
+                value={watermark.strokeColor ?? autoContrast}
+                onChange={(hex) => onChangeWatermark({ strokeColor: hex })}
+                showSwatches={false}
+              />
+              <SliderRow
+                label="Độ dày viền"
+                value={watermark.strokeWidth ?? 1.5}
+                min={0.5}
+                max={8}
+                step={0.5}
+                display={`${(watermark.strokeWidth ?? 1.5).toFixed(1)} px`}
+                onChange={(v) => onChangeWatermark({ strokeWidth: v })}
+              />
+            </div>
+          )}
+
+          <hr className="border-white/[0.06]" />
+
+          <label className="flex items-center gap-2 text-xs text-[#F4F3EF] cursor-pointer">
+            <input
+              type="checkbox"
+              checked={watermark.useShadow}
+              onChange={(e) => onChangeWatermark({ useShadow: e.target.checked })}
+              className="accent-[#E5A93B]"
+            />
+            <span>Đổ bóng</span>
+          </label>
+          {watermark.useShadow && (
+            <div className="space-y-2.5 pl-1">
+              <ColorField
+                label="Màu bóng"
+                value={watermark.shadowColor ?? autoContrast}
+                onChange={(hex) => onChangeWatermark({ shadowColor: hex })}
+                showSwatches={false}
+              />
+              <SliderRow
+                label="Độ mờ bóng"
+                value={watermark.shadowBlur ?? 6}
+                min={0}
+                max={30}
+                step={1}
+                display={`${watermark.shadowBlur ?? 6} px`}
+                onChange={(v) => onChangeWatermark({ shadowBlur: v })}
+              />
+              <SliderRow
+                label="Khoảng cách bóng"
+                value={watermark.shadowDistance ?? 1.5}
+                min={0}
+                max={24}
+                step={0.5}
+                display={`${(watermark.shadowDistance ?? 1.5).toFixed(1)} px`}
+                onChange={(v) => onChangeWatermark({ shadowDistance: v })}
+              />
+              <SliderRow
+                label="Hướng bóng (0° phải · 90° xuống)"
+                value={watermark.shadowAngle ?? 90}
+                min={0}
+                max={360}
+                step={5}
+                display={`${watermark.shadowAngle ?? 90}°`}
+                onChange={(v) => onChangeWatermark({ shadowAngle: v })}
+              />
+            </div>
+          )}
+          {protection.antiAiDualPolarity && (
+            <div className="text-[10.5px] text-[#71717A] leading-relaxed">
+              Lớp Anti-AI &quot;Watermark hai cực sáng / tối&quot; đang bật: nó vẫn tự thêm viền
+              và bóng đối nghịch riêng, độc lập với các tuỳ chọn trên.
+            </div>
+          )}
+        </CollapsibleSection>
+      </section>
+    );
   };
 
   return (
@@ -366,119 +835,19 @@ export function InspectorPanel({
 
               {(watermark.contentMode === 'text' ||
                 watermark.contentMode === 'both') && (
-                <div className="space-y-2.5">
-                  <div className="space-y-1">
-                    <label className="block text-xs text-[#A1A1AA]">
-                      Dòng chữ chính
-                    </label>
-                    <input
-                      type="text"
-                      value={watermark.text}
-                      onChange={(e) =>
-                        onChangeWatermark({ text: e.target.value })
-                      }
-                      placeholder="© Tên Studio của bạn"
-                      className="w-full px-3 py-2 rounded-md bg-[#0B0B0C] border border-white/[0.12] text-sm text-[#F4F3EF] placeholder:text-[#71717A]"
-                    />
+                <div className="px-2.5 py-2 rounded-lg bg-[#0D0D10] border border-white/[0.06] text-[11px] text-[#A1A1AA] leading-relaxed space-y-1.5">
+                  <div>
+                    Chữ chính / phụ, phông, màu sắc và hiệu ứng được chỉnh tại{' '}
+                    <strong className="text-[#F4F3EF]">Thiết lập Watermark</strong> (tab
+                    Anti-AI, dưới mục Truy vết &amp; nhãn bản quyền). Ảnh xem trước cập nhật ngay.
                   </div>
-                  <div className="space-y-1">
-                    <label className="block text-xs text-[#A1A1AA]">
-                      Dòng phụ (tuỳ chọn)
-                    </label>
-                    <input
-                      type="text"
-                      value={watermark.subtext}
-                      onChange={(e) =>
-                        onChangeWatermark({ subtext: e.target.value })
-                      }
-                      placeholder="Bản xem trước · Không sao chép"
-                      className="w-full px-3 py-2 rounded-md bg-[#0B0B0C] border border-white/[0.12] text-xs text-[#F4F3EF] placeholder:text-[#71717A]"
-                    />
-                  </div>
-                  <div className="flex items-center gap-4 pt-0.5">
-                    <label className="flex items-center gap-2 text-xs text-[#D4D4D8] cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={watermark.uppercase}
-                        onChange={(e) =>
-                          onChangeWatermark({ uppercase: e.target.checked })
-                        }
-                        className="accent-[#E5A93B]"
-                      />
-                      <span>Chữ in hoa</span>
-                    </label>
-                    <label className="flex items-center gap-2 text-xs text-[#D4D4D8] cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={watermark.fontWeight === 'bold'}
-                        onChange={(e) =>
-                          onChangeWatermark({
-                            fontWeight: e.target.checked ? 'bold' : 'normal',
-                          })
-                        }
-                        className="accent-[#E5A93B]"
-                      />
-                      <span>In đậm</span>
-                    </label>
-                    <label className="flex items-center gap-2 text-xs text-[#D4D4D8] cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={Boolean(watermark.fontItalic)}
-                        onChange={(e) =>
-                          onChangeWatermark({ fontItalic: e.target.checked })
-                        }
-                        className="accent-[#E5A93B]"
-                      />
-                      <span>In nghiêng</span>
-                    </label>
-                  </div>
-                  <div className="space-y-1">
-                    <label className="block text-xs text-[#A1A1AA]">
-                      Phông chữ
-                    </label>
-                    <select
-                      value={watermark.fontFamily ?? 'jakarta'}
-                      onChange={(e) =>
-                        onChangeWatermark({
-                          fontFamily: e.target.value as WatermarkFontFamily,
-                        })
-                      }
-                      className="w-full px-3 py-2 rounded-md bg-[#0B0B0C] border border-white/[0.12] text-xs text-[#F4F3EF] cursor-pointer"
-                    >
-                      {WATERMARK_FONT_OPTIONS.map((f) => (
-                        <option key={f.id} value={f.id}>
-                          {f.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <SliderRow
-                    label="Cỡ chữ chính"
-                    value={watermark.fontSize}
-                    min={10}
-                    max={96}
-                    step={1}
-                    display={`${watermark.fontSize} px`}
-                    onChange={(v) => onChangeWatermark({ fontSize: v })}
-                  />
-                  <SliderRow
-                    label="Cỡ chữ dòng phụ"
-                    value={watermark.subFontScale ?? DEFAULT_SUB_FONT_SCALE}
-                    min={0.2}
-                    max={1.2}
-                    step={0.02}
-                    display={`${Math.round((watermark.subFontScale ?? DEFAULT_SUB_FONT_SCALE) * 100)}%`}
-                    onChange={(v) => onChangeWatermark({ subFontScale: v })}
-                  />
-                  <SliderRow
-                    label="Giãn cách chữ"
-                    value={watermark.letterSpacing}
-                    min={0}
-                    max={12}
-                    step={0.5}
-                    display={`${watermark.letterSpacing}`}
-                    onChange={(v) => onChangeWatermark({ letterSpacing: v })}
-                  />
+                  <button
+                    type="button"
+                    onClick={() => setTab('antiai')}
+                    className="text-[#E5A93B] hover:text-[#F0B84F] font-semibold cursor-pointer"
+                  >
+                    Mở Thiết lập Watermark →
+                  </button>
                 </div>
               )}
 
@@ -592,15 +961,6 @@ export function InspectorPanel({
                   step={1}
                   display={`${watermark.angle}°`}
                   onChange={(v) => onChangeWatermark({ angle: v })}
-                />
-                <SliderRow
-                  label="Độ mờ dấu"
-                  value={watermark.opacity}
-                  min={0.06}
-                  max={0.9}
-                  step={0.01}
-                  display={`${Math.round(watermark.opacity * 100)}%`}
-                  onChange={(v) => onChangeWatermark({ opacity: v })}
                 />
                 <SliderRow
                   label="Giãn ngang"
@@ -880,19 +1240,6 @@ export function InspectorPanel({
                         <label className="flex items-center gap-2 text-xs text-[#D4D4D8] cursor-pointer">
                           <input
                             type="checkbox"
-                            checked={watermark.avoidFaceApplyToGrid !== false}
-                            onChange={(e) =>
-                              onChangeWatermark({
-                                avoidFaceApplyToGrid: e.target.checked,
-                              })
-                            }
-                            className="accent-[#E5A93B]"
-                          />
-                          <span>Né cả lưới bảo vệ trên khuôn mặt</span>
-                        </label>
-                        <label className="flex items-center gap-2 text-xs text-[#D4D4D8] cursor-pointer">
-                          <input
-                            type="checkbox"
                             checked={Boolean(watermark.avoidFaceFallbackManual)}
                             onChange={(e) =>
                               onChangeWatermark({
@@ -907,6 +1254,8 @@ export function InspectorPanel({
 
                       <div className="px-2.5 py-2 rounded-lg bg-[#0D0D10] border border-white/[0.06] text-[10px] text-[#A1A1AA] leading-relaxed">
                         Quét đa tầng offline (512px + chia ô 2×2 cho ảnh nhóm + tự tăng sáng ảnh ngược sáng), tự xoay vùng né theo góc nghiêng khuôn mặt.
+                        <br />
+                        Vùng né chỉ áp dụng cho chữ và logo Watermark. Lưới và các lớp Anti-AI vẫn phủ toàn bộ ảnh, kể cả khuôn mặt.
                       </div>
                     </div>
                   ) : (
@@ -956,19 +1305,6 @@ export function InspectorPanel({
                             className="accent-[#E5A93B]"
                           />
                           <span>Hiện khung hướng dẫn khi chỉnh (không in ra ảnh)</span>
-                        </label>
-                        <label className="flex items-center gap-2 text-xs text-[#D4D4D8] cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={watermark.avoidFaceApplyToGrid !== false}
-                            onChange={(e) =>
-                              onChangeWatermark({
-                                avoidFaceApplyToGrid: e.target.checked,
-                              })
-                            }
-                            className="accent-[#E5A93B]"
-                          />
-                          <span>Né cả lưới bảo vệ trên khuôn mặt</span>
                         </label>
                       </div>
 
@@ -1055,112 +1391,11 @@ export function InspectorPanel({
               )}
             </CollapsibleSection>
 
-            {/* 6. Color & Text Effects */}
-            <CollapsibleSection
-              title="Màu sắc & hiệu ứng chữ"
-              open={openSections.style}
-              onToggle={() => toggleSection('style')}
-              badge={watermark.color.toUpperCase()}
-            >
-              <div className="flex items-center gap-2">
-                {COLOR_SWATCHES.map((sw) => (
-                  <button
-                    key={sw.value}
-                    type="button"
-                    title={sw.label}
-                    onClick={() => onChangeWatermark({ color: sw.value })}
-                    className={`w-7 h-7 rounded-full border-2 transition-transform cursor-pointer ${
-                      watermark.color.toLowerCase() === sw.value.toLowerCase()
-                        ? 'border-[#E5A93B] scale-110'
-                        : 'border-white/20'
-                    }`}
-                    style={{ backgroundColor: sw.value }}
-                  />
-                ))}
-                <label className="ml-auto flex items-center gap-1.5 text-xs text-[#A1A1AA] cursor-pointer">
-                  <input
-                    type="color"
-                    value={watermark.color}
-                    onChange={(e) =>
-                      onChangeWatermark({ color: e.target.value })
-                    }
-                    className="w-6 h-6 bg-transparent border-0 cursor-pointer"
-                  />
-                  <span className="font-mono uppercase text-[11px]">
-                    {watermark.color}
-                  </span>
-                </label>
-              </div>
-              <div className="flex items-center gap-4">
-                <label className="flex items-center gap-2 text-xs text-[#D4D4D8] cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={watermark.useShadow}
-                    onChange={(e) =>
-                      onChangeWatermark({ useShadow: e.target.checked })
-                    }
-                    className="accent-[#E5A93B]"
-                  />
-                  <span>Đổ bóng nổi</span>
-                </label>
-                <label className="flex items-center gap-2 text-xs text-[#D4D4D8] cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={watermark.useStroke}
-                    onChange={(e) =>
-                      onChangeWatermark({ useStroke: e.target.checked })
-                    }
-                    className="accent-[#E5A93B]"
-                  />
-                  <span>Viền nét</span>
-                </label>
-              </div>
-            </CollapsibleSection>
           </>
         )}
 
         {tab === 'antiai' && (
           <>
-            {/* Watermark text size & text content (also editable from the Anti-AI tab) */}
-            <section className="space-y-2.5">
-              <h3 className="text-[13px] font-semibold text-[#F4F3EF]">
-                Chữ watermark
-              </h3>
-              <input
-                type="text"
-                value={watermark.text}
-                onChange={(e) => onChangeWatermark({ text: e.target.value })}
-                placeholder="© Tên Studio của bạn"
-                className="w-full px-3 py-2 rounded-md bg-[#0B0B0C] border border-white/[0.12] text-sm text-[#F4F3EF] placeholder:text-[#71717A]"
-              />
-              <input
-                type="text"
-                value={watermark.subtext}
-                onChange={(e) => onChangeWatermark({ subtext: e.target.value })}
-                placeholder="Dòng phụ (tuỳ chọn)"
-                className="w-full px-3 py-2 rounded-md bg-[#0B0B0C] border border-white/[0.12] text-xs text-[#F4F3EF] placeholder:text-[#71717A]"
-              />
-              <SliderRow
-                label="Cỡ chữ chính"
-                value={watermark.fontSize}
-                min={10}
-                max={96}
-                step={1}
-                display={`${watermark.fontSize} px`}
-                onChange={(v) => onChangeWatermark({ fontSize: v })}
-              />
-              <SliderRow
-                label="Cỡ chữ dòng phụ"
-                value={watermark.subFontScale ?? DEFAULT_SUB_FONT_SCALE}
-                min={0.2}
-                max={1.2}
-                step={0.02}
-                display={`${Math.round((watermark.subFontScale ?? DEFAULT_SUB_FONT_SCALE) * 100)}%`}
-                onChange={(v) => onChangeWatermark({ subFontScale: v })}
-              />
-            </section>
-
-            <hr className="border-white/[0.07]" />
 
             {/* Quick Anti-AI Strength Selector */}
             <section className="space-y-3">
@@ -1350,7 +1585,7 @@ export function InspectorPanel({
                   }
                   className="accent-[#E5A93B]"
                 />
-                <span>Chèn tên khách xen kẽ trong Watermark</span>
+                <span>Xen kẽ tên khách hàng với Watermark</span>
               </label>
               {protection.clientTrackingEnabled && (
                 <input
@@ -1408,16 +1643,41 @@ export function InspectorPanel({
                 />
                 <span>In mã ảnh gốc (vd: DSC_0001) để khách báo chọn</span>
               </label>
+              {watermark.showPhotoCode && (
+                <div className="text-[11px] text-[#71717A] -mt-1.5 pl-6">
+                  Lấy theo tên file gốc, bỏ đuôi mở rộng. Hiện ở góc dưới bên phải ảnh và
+                  giống nhau trên xem trước, lưu máy và xuất Drive.
+                </div>
+              )}
 
-              {(watermark.showCornerStamp || watermark.showPhotoCode) && (
+              {watermark.showCornerStamp && (
                 <SliderRow
-                  label="Cỡ chữ bản quyền / mã ảnh"
+                  label="Cỡ chữ dòng bản quyền"
                   value={watermark.cornerFontSize ?? DEFAULT_CORNER_FONT_SIZE}
                   min={8}
                   max={48}
                   step={1}
                   display={`${watermark.cornerFontSize ?? DEFAULT_CORNER_FONT_SIZE} px`}
                   onChange={(v) => onChangeWatermark({ cornerFontSize: v })}
+                />
+              )}
+              {watermark.showPhotoCode && (
+                <SliderRow
+                  label="Cỡ chữ mã ảnh gốc"
+                  value={
+                    watermark.photoCodeFontSize ??
+                    watermark.cornerFontSize ??
+                    DEFAULT_CORNER_FONT_SIZE
+                  }
+                  min={8}
+                  max={48}
+                  step={1}
+                  display={`${
+                    watermark.photoCodeFontSize ??
+                    watermark.cornerFontSize ??
+                    DEFAULT_CORNER_FONT_SIZE
+                  } px`}
+                  onChange={(v) => onChangeWatermark({ photoCodeFontSize: v })}
                 />
               )}
 
@@ -1433,6 +1693,10 @@ export function InspectorPanel({
                 <span>Đóng khung tối bảo vệ quanh ảnh</span>
               </label>
             </section>
+
+            <hr className="border-white/[0.07]" />
+
+            {renderWatermarkSettings()}
           </>
         )}
 

@@ -6,6 +6,7 @@ import {
   exportPhotoBlob,
   inferFormatFromFileName,
 } from '../utils/watermarkEngine';
+import { planExportPaths, resolveFolderName, type ExportNamingConfig } from '../utils/exportNaming';
 
 interface WritableStreamLike {
   write: (data: Blob | Uint8Array | ArrayBuffer) => Promise<void>;
@@ -319,6 +320,22 @@ async function resolveDirPath(
   return current;
 }
 
+async function uniqueNameOnDisk(dir: DirHandleLike, fileName: string): Promise<string> {
+  const m = fileName.match(/^(.*?)(\.[^.]+)?$/);
+  const base = m?.[1] ?? fileName;
+  const ext = m?.[2] ?? '';
+  let candidate = fileName;
+  for (let n = 2; n < 1000; n++) {
+    try {
+      await dir.getFileHandle(candidate, { create: false });
+    } catch {
+      return candidate; // not found -> free to use
+    }
+    candidate = `${base}_${n}${ext}`;
+  }
+  return candidate;
+}
+
 export async function exportPhotosLocally(options: {
   photos: PhotoItem[];
   watermark: WatermarkConfig;
@@ -328,6 +345,8 @@ export async function exportPhotosLocally(options: {
   keepOriginalExt: boolean;
   skipWatermark?: boolean;
   concurrency?: number;
+  naming?: ExportNamingConfig;
+  albumTitle?: string;
   abortSignal?: AbortSignal;
   onProgress?: (progress: LocalSaveProgress) => void;
 }): Promise<LocalSaveResult> {
@@ -345,6 +364,11 @@ export async function exportPhotosLocally(options: {
   } = options;
 
   const isOverwrite = mode === 'overwrite';
+  // Custom naming only applies when copying; overwrite must keep exact original files.
+  const naming = !isOverwrite && options.naming?.enabled ? options.naming : null;
+  const plan = naming
+    ? planExportPaths(photos, naming, { albumTitle: options.albumTitle })
+    : null;
   const effectivePreserveName = isOverwrite ? true : preserveOriginalName;
   const effectiveKeepExt = isOverwrite ? true : keepOriginalExt;
 
@@ -477,7 +501,8 @@ export async function exportPhotosLocally(options: {
       if (idx >= photos.length) return;
 
       const photo = photos[idx];
-      const subPath = photo.relativeFolder?.trim() || '';
+      const planned = plan ? plan[idx] : null;
+      const subPath = planned ? planned.folder : photo.relativeFolder?.trim() || '';
       const overrideFormat = effectiveKeepExt
         ? inferFormatFromFileName(photo.name)
         : undefined;
@@ -487,10 +512,14 @@ export async function exportPhotosLocally(options: {
           overrideFormat,
           skipWatermark,
         });
-        const fileName = buildExportFileName(photo, ext, {
+        let fileName = buildExportFileName(photo, ext, {
           preserveOriginalName: effectivePreserveName,
           keepOriginalExt: effectiveKeepExt,
         });
+        if (planned) {
+          const outExt = fileName.match(/\.([^.\\/]+)$/)?.[1] ?? ext;
+          fileName = `${planned.baseName}.${outExt}`;
+        }
 
         if (abortSignal?.aborted) return;
 
@@ -509,6 +538,7 @@ export async function exportPhotosLocally(options: {
             // Linked photo: must replace its exact original file.
             // Photo added another way: write into the opened folder, same sub-folders.
             overwriteOnly: isOverwrite && Boolean(meta),
+            noReplace: Boolean(planned),
           });
           if (res.ok) {
             savedCount += 1;
@@ -530,6 +560,10 @@ export async function exportPhotosLocally(options: {
               skippedFiles.push(subPath ? `${subPath}/${fileName}` : fileName);
             } else {
               try {
+                if (planned) {
+                  // Custom naming: never overwrite a file that already exists on disk
+                  fileName = await uniqueNameOnDisk(targetDir, fileName);
+                }
                 handle = await targetDir.getFileHandle(fileName, {
                   create: true,
                 });
@@ -603,6 +637,8 @@ export async function exportPhotosToZip(options: {
   preserveOriginalName: boolean;
   keepOriginalExt: boolean;
   skipWatermark?: boolean;
+  naming?: ExportNamingConfig;
+  albumTitle?: string;
   abortSignal?: AbortSignal;
   onProgress?: (progress: LocalSaveProgress) => void;
 }): Promise<LocalSaveResult> {
@@ -618,11 +654,20 @@ export async function exportPhotosToZip(options: {
     onProgress,
   } = options;
 
+  const naming = options.naming?.enabled ? options.naming : null;
+  const plan = naming
+    ? planExportPaths(photos, naming, { albumTitle: options.albumTitle })
+    : null;
+  // A user typed folder name already lives inside plan[i].folder, so no extra root then.
+  const namedRoot = naming ? resolveFolderName(naming.folderName, { albumTitle: options.albumTitle }) : '';
+
   const zip = new JSZip();
-  const cleanRoot = rootFolderName
-    .replace(/[\\/:*?"<>|]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+  const cleanRoot = namedRoot
+    ? namedRoot
+    : rootFolderName
+        .replace(/[\\/:*?"<>|]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
 
   const failedFiles: string[] = [];
   const failedIds: string[] = [];
@@ -634,11 +679,14 @@ export async function exportPhotosToZip(options: {
     for (let i = 0; i < photos.length; i++) {
       if (abortSignal?.aborted) break;
       const photo = photos[i];
-      const subPath = (photo.relativeFolder || '')
-        .split(/[\\/]+/)
-        .map((s) => s.trim())
-        .filter(Boolean)
-        .join('/');
+      const planned = plan ? plan[i] : null;
+      const subPath = planned
+        ? planned.folder
+        : (photo.relativeFolder || '')
+            .split(/[\\/]+/)
+            .map((s) => s.trim())
+            .filter(Boolean)
+            .join('/');
 
       try {
         const overrideFormat = keepOriginalExt
@@ -648,11 +696,15 @@ export async function exportPhotosToZip(options: {
           overrideFormat,
           skipWatermark,
         });
-        const fileName = buildExportFileName(photo, ext, {
+        let fileName = buildExportFileName(photo, ext, {
           preserveOriginalName,
           keepOriginalExt,
         });
-        const zipPath = [cleanRoot, subPath, fileName].filter(Boolean).join('/');
+        if (planned) {
+          const outExt = fileName.match(/\.([^.\\/]+)$/)?.[1] ?? ext;
+          fileName = `${planned.baseName}.${outExt}`;
+        }
+        const zipPath = [namedRoot ? '' : cleanRoot, subPath, fileName].filter(Boolean).join('/');
         zip.file(zipPath, blob);
         savedCount += 1;
       } catch {

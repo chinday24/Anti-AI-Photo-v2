@@ -4,11 +4,16 @@ export type ExportFormat = 'image/jpeg' | 'image/webp' | 'image/png';
 export type ActiveView = 'studio' | 'edit' | 'local' | 'export' | 'manager';
 
 export type WatermarkGridStyle = 'square' | 'diagonal' | 'lines';
+export type WatermarkColorMode = 'solid' | 'gradient';
 export type WatermarkFontFamily =
   | 'jakarta'
   | 'arial'
   | 'tahoma'
   | 'segoe'
+  | 'verdana'
+  | 'trebuchet'
+  | 'calibri'
+  | 'cambria'
   | 'times'
   | 'georgia'
   | 'courier'
@@ -72,6 +77,23 @@ export interface WatermarkConfig {
   subFontScale?: number; // 0.25 to 1.0 — subtext size relative to main text (default 0.44)
   trackingFontScale?: number; // 0.25 to 1.0 — Anti-AI client tracking line size relative to main text (default 0.44)
   cornerFontSize?: number; // 8 to 48 — corner copyright / photo code size (relative to 900px base, default 13)
+  photoCodeFontSize?: number; // 8 to 48 — original photo code size; falls back to cornerFontSize
+  // --- Text style (all optional: configs saved before these existed render exactly as before) ---
+  colorMode?: WatermarkColorMode; // 'solid' (default) or 'gradient'
+  gradientColor?: string; // hex — second gradient color (first is `color`)
+  gradientAngle?: number; // 0 to 360 degrees
+  fontWeightValue?: number; // 100 to 900 — main text weight (overrides fontWeight)
+  subFontWeightValue?: number; // 100 to 900 — subtext weight (default 500)
+  subColor?: string; // hex — subtext color (default: same as main text)
+  showSubtext?: boolean; // false hides the subtext line (default true)
+  subLetterSpacing?: number; // 0 to 12 — subtext letter spacing (default derived from letterSpacing)
+  lineSpacing?: number; // -0.5 to 2 — extra gap between main text and subtext
+  strokeColor?: string; // hex — outline color used when useStroke is on
+  strokeWidth?: number; // 0.5 to 8 — outline width (relative to 900px base)
+  shadowColor?: string; // hex — shadow color used when useShadow is on
+  shadowBlur?: number; // 0 to 30 — shadow blur (relative to 900px base)
+  shadowDistance?: number; // 0 to 24 — shadow offset distance (relative to 900px base)
+  shadowAngle?: number; // 0 to 360 — shadow direction (0 = right, 90 = down)
   gridEnabled: boolean;
   gridStyle: WatermarkGridStyle;
   gridSpacing: number; // 24 to 160 px relative to base scale
@@ -94,13 +116,12 @@ export interface WatermarkConfig {
 }
 
 export type AntiAiLevel = 'off' | 'medium' | 'strong' | 'max' | 'extreme';
-export type ResizeMode = 'maxEdge' | 'percent' | 'exact';
+export type ResizeMode = 'percent' | 'exact';
 
 export interface ProtectionConfig {
   resizeEnabled: boolean; // checkbox toggle for resizing before export
   compressEnabled: boolean; // checkbox toggle for custom image quality/format compression
   resizeMode: ResizeMode;
-  maxEdge: number; // 0 means original size, else e.g. 800, 1200, 1400, 1600, 2048
   resizeWidth: number; // target width in px for 'exact' mode
   resizeHeight: number; // target height in px for 'exact' mode
   resizePercent: number; // 10 to 100 for 'percent' mode
@@ -151,7 +172,19 @@ export interface ColorAdjustments {
   saturation: number; // -100..100
   clarity: number; // 0..100 (lightweight unsharp/detail)
   vignette: number; // 0..100
+  whiteBalance?: WhiteBalanceMode; // UI label of the chosen WB preset (temperature/tint hold the values)
+  colorEnabled?: boolean; // false = Temperature/Tint/Vibrance/Saturation ignored (default on)
 }
+
+export type WhiteBalanceMode =
+  | 'as_shot'
+  | 'auto'
+  | 'daylight'
+  | 'cloudy'
+  | 'shade'
+  | 'tungsten'
+  | 'fluorescent'
+  | 'custom';
 
 export type RetouchBrushTool = 'spot_heal' | 'wrinkle_smooth' | 'lip_tint';
 

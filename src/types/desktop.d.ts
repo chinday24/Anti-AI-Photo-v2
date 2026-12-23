@@ -30,6 +30,7 @@ interface AntiAiDesktopBridge {
     fileName: string;
     bytes: Uint8Array;
     overwriteOnly: boolean;
+    noReplace?: boolean;
   }) => Promise<{ ok: boolean; writtenPath?: string; skipped?: boolean; error?: string }>;
   openLocalFolder?: (rootDir: string) => Promise<boolean>;
   getMachineIdentity?: () => Promise<MachineIdentity>;

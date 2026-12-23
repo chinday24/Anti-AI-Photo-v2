@@ -3,6 +3,7 @@ import {
   ArrowRight,
   Bandage,
   Check,
+  ChevronDown,
   CloudUpload,
   CopyCheck,
   Crop,
@@ -35,6 +36,7 @@ import type {
   PhotoItem,
   RetouchBrushTool,
   RetouchStroke,
+  WhiteBalanceMode,
 } from '../types/studio';
 import {
   autoAnalyzePhotoColor,
@@ -56,6 +58,7 @@ import {
   hasActivePhotoEdit,
   isCropModified,
   LIP_COLOR_SWATCHES,
+  WHITE_BALANCE_OPTIONS,
 } from '../utils/photoEditLogic';
 import { Thumbnail } from './Thumbnail';
 
@@ -219,7 +222,8 @@ export function PhotoEditorView({
   const [healRadius, setHealRadius] = useState(0.022);
   const [healStrength, setHealStrength] = useState(0.92);
   const [autoSpotSensitivity, setAutoSpotSensitivity] = useState(55);
-  const [autoSpotBackdropDust, setAutoSpotBackdropDust] = useState(true);
+  const [autoSpotBackdropDust, setAutoSpotBackdropDust] = useState(false);
+  const [colorSectionOpen, setColorSectionOpen] = useState(true);
   const [wrinkleRadius, setWrinkleRadius] = useState(0.065);
   const [wrinkleStrength, setWrinkleStrength] = useState(0.76);
   const [wrinkleTolerance, setWrinkleTolerance] = useState(38);
@@ -610,6 +614,26 @@ export function PhotoEditorView({
       oriented.height
     );
     commitEdit({ ...clonePhotoEdit(currentEdit), crop: nextCrop });
+  };
+
+  const handleWhiteBalance = async (id: WhiteBalanceMode) => {
+    const opt = WHITE_BALANCE_OPTIONS.find((o) => o.id === id);
+    if (!opt) return;
+    if (id === 'auto' && photo) {
+      try {
+        const auto = await autoAnalyzePhotoColor(
+          photo.src,
+          currentEdit.crop,
+          currentEdit.rotation,
+          currentEdit.flipX
+        );
+        handleColorChange({ whiteBalance: id, temperature: auto.temperature, tint: auto.tint });
+      } catch {
+        onNotify('Không phân tích được cân bằng trắng.', 'warn');
+      }
+      return;
+    }
+    handleColorChange({ whiteBalance: id, temperature: opt.temperature, tint: opt.tint });
   };
 
   const handleColorChange = (patch: Partial<ColorAdjustments>) => {
@@ -1461,11 +1485,47 @@ export function PhotoEditorView({
               </div>
 
               <div className="space-y-3 pt-1 border-t border-white/[0.07]">
-                <div className="text-[11px] font-semibold text-[#F6D58E]">Màu sắc</div>
-                <EditSlider label="Nhiệt độ (Ấm)" value={currentEdit.color.temperature} min={-100} max={100} onChange={(v) => handleColorChange({ temperature: v })} />
-                <EditSlider label="Sắc độ (Hồng)" value={currentEdit.color.tint} min={-100} max={100} onChange={(v) => handleColorChange({ tint: v })} />
-                <EditSlider label="Độ tươi (Vibrance)" value={currentEdit.color.vibrance} min={-100} max={100} onChange={(v) => handleColorChange({ vibrance: v })} />
-                <EditSlider label="Bão hoà" value={currentEdit.color.saturation} min={-100} max={100} onChange={(v) => handleColorChange({ saturation: v })} />
+                <div className="flex items-center justify-between">
+                  <button
+                    type="button"
+                    onClick={() => setColorSectionOpen((o) => !o)}
+                    className="flex items-center gap-1 text-[11px] font-semibold text-[#F6D58E] cursor-pointer"
+                    aria-expanded={colorSectionOpen}
+                  >
+                    <ChevronDown className={`w-3.5 h-3.5 transition-transform ${colorSectionOpen ? '' : '-rotate-90'}`} />
+                    <span>Color</span>
+                  </button>
+                  <label className="flex items-center gap-1.5 text-[11px] text-[#A1A1AA] cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={currentEdit.color.colorEnabled !== false}
+                      onChange={(e) => handleColorChange({ colorEnabled: e.target.checked })}
+                      className="accent-[#E5A93B]"
+                    />
+                    <span>Bật hiệu ứng</span>
+                  </label>
+                </div>
+                {colorSectionOpen && (
+                  <div className={`space-y-3 ${currentEdit.color.colorEnabled === false ? 'opacity-50' : ''}`}>
+                    <div className="space-y-1">
+                      <div className="text-xs text-[#A1A1AA]">White Balance</div>
+                      <select
+                        value={currentEdit.color.whiteBalance ?? 'as_shot'}
+                        onChange={(e) => void handleWhiteBalance(e.target.value as WhiteBalanceMode)}
+                        className="w-full py-1.5 px-2 rounded-lg bg-[#19191D] border border-white/[0.08] text-xs text-[#E4E4E7] cursor-pointer"
+                      >
+                        {WHITE_BALANCE_OPTIONS.map((o) => (
+                          <option key={o.id} value={o.id}>{o.name}</option>
+                        ))}
+                        {currentEdit.color.whiteBalance === 'custom' && <option value="custom">Custom</option>}
+                      </select>
+                    </div>
+                    <EditSlider label="Temperature (Lạnh – Ấm)" value={currentEdit.color.temperature} min={-100} max={100} onChange={(v) => handleColorChange({ temperature: v, whiteBalance: 'custom' })} onReset={() => handleColorChange({ temperature: 0, whiteBalance: 'custom' })} />
+                    <EditSlider label="Tint (Xanh lá – Tím hồng)" value={currentEdit.color.tint} min={-100} max={100} onChange={(v) => handleColorChange({ tint: v, whiteBalance: 'custom' })} onReset={() => handleColorChange({ tint: 0, whiteBalance: 'custom' })} />
+                    <EditSlider label="Vibrance" value={currentEdit.color.vibrance} min={-100} max={100} onChange={(v) => handleColorChange({ vibrance: v })} onReset={() => handleColorChange({ vibrance: 0 })} />
+                    <EditSlider label="Saturation" value={currentEdit.color.saturation} min={-100} max={100} onChange={(v) => handleColorChange({ saturation: v })} onReset={() => handleColorChange({ saturation: 0 })} />
+                  </div>
+                )}
               </div>
 
               <div className="space-y-3 pt-1 border-t border-white/[0.07]">
@@ -1911,6 +1971,7 @@ function EditSlider({
   step = 1,
   display,
   onChange,
+  onReset,
 }: {
   label: string;
   value: number;
@@ -1919,11 +1980,18 @@ function EditSlider({
   step?: number;
   display?: string;
   onChange: (value: number) => void;
+  onReset?: () => void;
 }) {
   return (
     <div className="space-y-1">
       <div className="flex items-center justify-between text-xs">
-        <span className="text-[#A1A1AA]">{label}</span>
+        <span
+          className={`text-[#A1A1AA] ${onReset ? 'cursor-pointer' : ''}`}
+          title={onReset ? 'Nhấp đúp để đặt lại về 0' : undefined}
+          onDoubleClick={onReset}
+        >
+          {label}
+        </span>
         <span className="font-mono text-[11px] tabular-nums text-[#E4E4E7]">
           {display ?? (value > 0 ? `+${value}` : `${value}`)}
         </span>

@@ -53,20 +53,8 @@ function setSampleCache(key: string, value: MeasuredSample): void {
 }
 
 const MODE_OPTIONS: Array<{ id: ResizeMode; label: string }> = [
-  { id: 'maxEdge', label: 'Cạnh dài' },
   { id: 'percent', label: 'Tỷ lệ %' },
   { id: 'exact', label: 'W × H' },
-];
-
-const MAX_EDGE_PRESETS = [
-  { value: 800, label: '800' },
-  { value: 1080, label: '1080' },
-  { value: 1200, label: '1200' },
-  { value: 1400, label: '1400' },
-  { value: 1600, label: '1600' },
-  { value: 2048, label: '2048' },
-  { value: 2560, label: '2560' },
-  { value: 0, label: 'Gốc' },
 ];
 
 const PERCENT_PRESETS = [25, 40, 50, 65, 75, 100];
@@ -102,9 +90,7 @@ export function ResizeControls({
   const resizeEnabled = protection.resizeEnabled !== false;
   const compressEnabled = protection.compressEnabled !== false;
   const mode: ResizeMode =
-    protection.resizeMode === 'percent' || protection.resizeMode === 'exact'
-      ? protection.resizeMode
-      : 'maxEdge';
+    protection.resizeMode === 'exact' ? 'exact' : 'percent';
 
   const effectiveOverrideFormat = useMemo<ExportFormat | undefined>(() => {
     if (!keepOriginalExt || !samplePhoto) return undefined;
@@ -117,7 +103,6 @@ export function ResizeControls({
       protection.resizeEnabled !== false ? 1 : 0,
       protection.compressEnabled !== false ? 1 : 0,
       protection.resizeMode,
-      protection.maxEdge,
       protection.resizeWidth,
       protection.resizeHeight,
       protection.resizePercent,
@@ -444,7 +429,7 @@ export function ResizeControls({
             </div>
             <p className="text-[11px] text-[#71717A] mt-0.5">
               {resizeEnabled
-                ? 'Chọn chế độ cạnh dài, phần trăm (%) hoặc khung W×H.'
+                ? 'Chọn chế độ phần trăm (%) hoặc khung W×H.'
                 : 'Đang tắt — giữ nguyên kích thước pixel gốc của ảnh.'}
             </p>
           </div>
@@ -453,7 +438,7 @@ export function ResizeControls({
         {resizeEnabled && (
           <div className="space-y-2.5 pt-1 border-t border-white/[0.06]">
             {/* Resize mode tabs */}
-            <div className="grid grid-cols-3 gap-1 p-0.5 rounded-md bg-[#0B0B0C] border border-white/[0.06]">
+            <div className="grid grid-cols-2 gap-1 p-0.5 rounded-md bg-[#0B0B0C] border border-white/[0.06]">
               {MODE_OPTIONS.map((opt) => (
                 <button
                   key={opt.id}
@@ -469,52 +454,6 @@ export function ResizeControls({
                 </button>
               ))}
             </div>
-
-            {mode === 'maxEdge' && (
-              <div className="space-y-2">
-                <div className="grid grid-cols-4 gap-1.5">
-                  {MAX_EDGE_PRESETS.map((opt) => (
-                    <button
-                      key={opt.value}
-                      type="button"
-                      onClick={() => onChangeProtection({ maxEdge: opt.value })}
-                      className={`py-1.5 rounded-md text-[11px] font-mono tabular-nums border transition-colors cursor-pointer ${
-                        protection.maxEdge === opt.value
-                          ? 'bg-[#E5A93B]/15 border-[#E5A93B] text-[#F5E6C4]'
-                          : 'bg-[#19191D] border-white/[0.06] text-[#A1A1AA] hover:text-[#F4F3EF]'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-                {!compact && (
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs text-[#A1A1AA] shrink-0">
-                      Tuỳ chỉnh (px):
-                    </span>
-                    <input
-                      type="number"
-                      min={0}
-                      max={8000}
-                      step={50}
-                      value={protection.maxEdge}
-                      onChange={(e) => {
-                        const val = Math.max(
-                          0,
-                          Math.min(8000, parseInt(e.target.value || '0', 10) || 0)
-                        );
-                        onChangeProtection({ maxEdge: val });
-                      }}
-                      className="flex-1 min-w-0 px-2.5 py-1.5 rounded-md bg-[#0B0B0C] border border-white/[0.12] text-xs font-mono text-[#F4F3EF]"
-                    />
-                    <span className="text-[11px] text-[#71717A] shrink-0">
-                      0 = gốc
-                    </span>
-                  </div>
-                )}
-              </div>
-            )}
 
             {mode === 'percent' && (
               <div className="space-y-2">

@@ -34,7 +34,9 @@ import {
   DEFAULT_ALBUM,
   DEFAULT_PROTECTION,
   DEFAULT_WATERMARK,
+  WATERMARK_STYLE_RESET,
 } from './data/presets';
+import { normalizeHex } from './utils/colorUtils';
 import {
   clearCachedAccessToken,
   ensureDriveAccessToken,
@@ -107,6 +109,7 @@ import {
   autoDetectPhotoBorderCrop,
   autoDetectPhotoSpots,
 } from './utils/photoEditEngine';
+import type { ExportNamingConfig } from './utils/exportNaming';
 import {
   clonePhotoEdit,
   hasActivePhotoEdit,
@@ -143,7 +146,7 @@ const STORAGE_PROTECTION_KEY = 'antiai_protection_v1';
 const STORAGE_WATERMARK_KEY = 'antiai_watermark_v1';
 const STORAGE_EXPORT_PREFS_KEY = 'antiai_export_prefs_v1';
 
-const VALID_RESIZE_MODES = new Set(['maxEdge', 'percent', 'exact']);
+const VALID_RESIZE_MODES = new Set(['percent', 'exact']);
 const VALID_EXPORT_FORMATS = new Set(['image/jpeg', 'image/webp', 'image/png']);
 const VALID_ANTI_AI_LEVELS = new Set(['off', 'medium', 'strong', 'max', 'extreme']);
 const VALID_CONTENT_MODES = new Set(['text', 'logo', 'both']);
@@ -155,6 +158,10 @@ const VALID_FONT_FAMILIES = new Set([
   'arial',
   'tahoma',
   'segoe',
+  'verdana',
+  'trebuchet',
+  'calibri',
+  'cambria',
   'times',
   'georgia',
   'courier',
@@ -180,7 +187,9 @@ function loadSavedProtection(): ProtectionConfig {
     merged.resizeMode = VALID_RESIZE_MODES.has(merged.resizeMode) ? merged.resizeMode : DEFAULT_PROTECTION.resizeMode;
     merged.format = VALID_EXPORT_FORMATS.has(merged.format) ? merged.format : DEFAULT_PROTECTION.format;
     merged.antiAiLevel = VALID_ANTI_AI_LEVELS.has(merged.antiAiLevel) ? merged.antiAiLevel : DEFAULT_PROTECTION.antiAiLevel;
-    merged.maxEdge = Math.round(clampNum(parsed.maxEdge, DEFAULT_PROTECTION.maxEdge, 0, 12000));
+    // "Cạnh dài" mode was removed: settings saved with it fall back to the
+    // default mode above, and the obsolete value is dropped from the config.
+    delete (merged as unknown as { maxEdge?: unknown }).maxEdge;
     merged.resizeWidth = Math.round(clampNum(parsed.resizeWidth, DEFAULT_PROTECTION.resizeWidth, 0, 12000));
     merged.resizeHeight = Math.round(clampNum(parsed.resizeHeight, DEFAULT_PROTECTION.resizeHeight, 0, 12000));
     merged.resizePercent = Math.round(clampNum(parsed.resizePercent, DEFAULT_PROTECTION.resizePercent, 10, 100));
@@ -227,6 +236,28 @@ function loadSavedWatermark(): WatermarkConfig {
     merged.fontFamily = VALID_FONT_FAMILIES.has(String(parsed.fontFamily))
       ? parsed.fontFamily
       : 'jakarta';
+    // Optional text-style fields: keep valid values, drop anything unusable so
+    // the engine falls back to the legacy look.
+    const optNum = (v: unknown, min: number, max: number): number | undefined =>
+      typeof v === 'number' && Number.isFinite(v) ? Math.max(min, Math.min(max, v)) : undefined;
+    const optHex = (v: unknown): string | undefined =>
+      typeof v === 'string' ? (normalizeHex(v) ?? undefined) : undefined;
+    merged.colorMode = parsed.colorMode === 'gradient' ? 'gradient' : undefined;
+    merged.gradientColor = optHex(parsed.gradientColor);
+    merged.gradientAngle = optNum(parsed.gradientAngle, 0, 360);
+    merged.fontWeightValue = optNum(parsed.fontWeightValue, 100, 900);
+    merged.subFontWeightValue = optNum(parsed.subFontWeightValue, 100, 900);
+    merged.subColor = optHex(parsed.subColor);
+    merged.showSubtext = parsed.showSubtext === false ? false : undefined;
+    merged.subLetterSpacing = optNum(parsed.subLetterSpacing, 0, 12);
+    merged.lineSpacing = optNum(parsed.lineSpacing, -0.5, 2);
+    merged.strokeColor = optHex(parsed.strokeColor);
+    merged.strokeWidth = optNum(parsed.strokeWidth, 0.5, 8);
+    merged.shadowColor = optHex(parsed.shadowColor);
+    merged.shadowBlur = optNum(parsed.shadowBlur, 0, 30);
+    merged.shadowDistance = optNum(parsed.shadowDistance, 0, 24);
+    merged.shadowAngle = optNum(parsed.shadowAngle, 0, 360);
+    merged.photoCodeFontSize = optNum(parsed.photoCodeFontSize, 8, 48);
     if (merged.logoDataUrl !== null && typeof merged.logoDataUrl !== 'string') {
       merged.logoDataUrl = null;
     }
@@ -1298,12 +1329,7 @@ export default function App() {
         watermark,
         protection,
         photoCode: originalCode,
-        targetMaxEdge:
-          protection.resizeMode === 'exact'
-            ? undefined
-            : protection.maxEdge > 0
-              ? Math.min(protection.maxEdge, 1400)
-              : 1400,
+        targetMaxEdge: protection.resizeMode === 'exact' ? undefined : 1400,
         photoEdit: activePhoto.edit,
         skipWatermark: !exportIncludeWatermark,
       });
@@ -1500,6 +1526,7 @@ export default function App() {
     mode: 'overwrite' | 'copy_to_folder';
     preserveOriginalName: boolean;
     keepOriginalExt: boolean;
+    naming?: ExportNamingConfig;
     photoIdsOverride?: string[];
   }) => {
     if (!ensureCanOutput('Lưu ảnh về máy')) return;
@@ -1523,6 +1550,8 @@ export default function App() {
         mode: options.mode,
         preserveOriginalName: options.preserveOriginalName,
         keepOriginalExt: options.keepOriginalExt,
+        naming: options.naming,
+        albumTitle: album.title,
         skipWatermark: !exportIncludeWatermark,
         concurrency: uploadConcurrency,
         abortSignal: controller.signal,
@@ -1559,6 +1588,7 @@ export default function App() {
   const handleDownloadZipLocal = async (options: {
     preserveOriginalName: boolean;
     keepOriginalExt: boolean;
+    naming?: ExportNamingConfig;
   }) => {
     if (!ensureCanOutput('Tải file ZIP')) return;
     const targets = photos.filter((p) => p.selectedForExport);
@@ -1581,6 +1611,8 @@ export default function App() {
           (exportIncludeWatermark ? 'anh-dong-dau' : 'anh-da-chinh-sua'),
         preserveOriginalName: options.preserveOriginalName,
         keepOriginalExt: options.keepOriginalExt,
+        naming: options.naming,
+        albumTitle: album.title,
         skipWatermark: !exportIncludeWatermark,
         abortSignal: controller.signal,
         onProgress: (p) => setLocalProgress(p),
@@ -1637,11 +1669,16 @@ export default function App() {
       subFontScale: prev.subFontScale,
       trackingFontScale: prev.trackingFontScale,
       cornerFontSize: prev.cornerFontSize,
+      ...WATERMARK_STYLE_RESET,
       ...preset.watermark,
       logoDataUrl: preset.watermark.logoDataUrl ?? prev.logoDataUrl,
     }));
     if (preset.protection) {
-      setProtection((prev) => ({ ...prev, ...preset.protection }));
+      // Custom presets saved before "Cạnh dài" was removed may still carry maxEdge.
+      const { maxEdge: _legacyMaxEdge, ...presetProtection } =
+        preset.protection as typeof preset.protection & { maxEdge?: unknown };
+      void _legacyMaxEdge;
+      setProtection((prev) => ({ ...prev, ...presetProtection }));
     }
     notify(`Đã áp dụng mẫu "${preset.name}".`, 'success');
   };
@@ -1654,7 +1691,6 @@ export default function App() {
       isCustom: true,
       watermark: { ...watermark },
       protection: {
-        maxEdge: protection.maxEdge,
         quality: protection.quality,
         antiInpaintGrid: protection.antiInpaintGrid,
         antiInpaintIntensity: protection.antiInpaintIntensity,

@@ -1026,7 +1026,10 @@ export function renderEditedToCanvas(
   if (isColorModified(edit.color)) {
     const imgData = ctx.getImageData(0, 0, outW, outH);
     const data = imgData.data;
-    const adj = edit.color;
+    const adj: ColorAdjustments =
+      edit.color.colorEnabled === false
+        ? { ...edit.color, temperature: 0, tint: 0, vibrance: 0, saturation: 0 }
+        : edit.color;
     const hasPixelAdj =
       adj.exposure !== 0 ||
       adj.contrast !== 0 ||
