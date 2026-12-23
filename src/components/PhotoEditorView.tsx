@@ -240,6 +240,17 @@ export function PhotoEditorView({
   // Image & canvas state
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const stageWrapRef = useRef<HTMLDivElement | null>(null);
+  // Real available size of the preview area, so the photo never overflows
+  const [stageBox, setStageBox] = useState<{ w: number; h: number } | null>(null);
+  useEffect(() => {
+    const el = stageWrapRef.current;
+    if (!el) return;
+    const update = () => setStageBox({ w: el.clientWidth, h: el.clientHeight });
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [photo?.id]);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const loadedImgRef = useRef<{ src: string; img: HTMLImageElement; faces?: DetectedFaceZone[] } | null>(null);
   const [imgVersion, setImgVersion] = useState(0);
@@ -1054,7 +1065,15 @@ export function PhotoEditorView({
               onPointerMove={handleCanvasPointerMove}
               onPointerUp={handleCanvasPointerUp}
               onPointerCancel={handleCanvasPointerUp}
-              className={`max-w-full max-h-[calc(100vh-280px)] w-auto h-auto rounded-lg shadow-2xl border border-white/[0.08] touch-none ${
+              style={
+                stageBox
+                  ? {
+                      maxWidth: Math.max(80, stageBox.w - 34),
+                      maxHeight: Math.max(80, stageBox.h - 34),
+                    }
+                  : undefined
+              }
+              className={`max-w-full w-auto h-auto rounded-lg shadow-2xl border border-white/[0.08] touch-none ${
                 isBrushTool && !showOriginal ? 'cursor-none' : 'cursor-default'
               }`}
             />

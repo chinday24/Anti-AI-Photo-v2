@@ -64,6 +64,26 @@ export function CanvasStage({
   });
   const [detectedFaces, setDetectedFaces] = useState<DetectedFaceZone[]>([]);
 
+  // Real free space inside the viewport (minus padding), so "fit" never overflows
+  const [fitBox, setFitBox] = useState<{ w: number; h: number } | null>(null);
+  useEffect(() => {
+    const el = viewportRef.current;
+    if (!el) return;
+    const update = () => {
+      const cs = window.getComputedStyle(el);
+      const padX = parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight);
+      const padY = parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom);
+      setFitBox({
+        w: Math.max(80, el.clientWidth - padX),
+        h: Math.max(80, el.clientHeight - padY),
+      });
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [photo?.id]);
+
   // Back to "fit" whenever another photo is selected
   useEffect(() => {
     setZoom(null);
@@ -249,7 +269,7 @@ export function CanvasStage({
   const zoomLabel = isZoomed ? `${Math.round(zoom * 100)}%` : 'Vừa khung';
 
   return (
-    <main className="flex-1 flex flex-col min-w-0 bg-[#0B0B0C] overflow-hidden">
+    <main className="flex-1 flex flex-col min-w-0 min-h-0 bg-[#0B0B0C] overflow-hidden">
       {/* Stage toolbar: view-only + zoom */}
       <div className="flex flex-wrap items-center justify-between gap-3 px-4 lg:px-6 py-3 border-b border-white/[0.08] bg-[#101012]">
         <div className="flex items-center gap-2 text-xs text-[#A1A1AA] min-w-0">
@@ -341,7 +361,7 @@ export function CanvasStage({
           setIsPanning(true);
         }}
         onDoubleClick={() => setZoom((z) => (z === null ? 1 : null))}
-        className={`flex-1 relative flex p-4 lg:p-8 studio-scroll ${
+        className={`flex-1 min-h-0 relative flex p-4 lg:p-8 studio-scroll ${
           isZoomed
             ? `overflow-auto ${isPanning ? 'cursor-grabbing' : 'cursor-grab'}`
             : 'overflow-hidden items-center justify-center cursor-zoom-in'
@@ -372,7 +392,7 @@ export function CanvasStage({
             ref={afterCanvasRef}
             draggable={false}
             className={`block ${
-              isZoomed ? 'max-w-none' : 'max-w-full max-h-[calc(100vh-220px)] w-auto h-auto'
+              isZoomed ? 'max-w-none' : 'max-w-full w-auto h-auto'
             }`}
             style={
               isZoomed && renderedSize.w > 0
@@ -380,7 +400,9 @@ export function CanvasStage({
                     width: `${Math.round(renderedSize.w * zoom)}px`,
                     height: `${Math.round(renderedSize.h * zoom)}px`,
                   }
-                : undefined
+                : fitBox
+                  ? { maxWidth: fitBox.w, maxHeight: fitBox.h }
+                  : undefined
             }
           />
 

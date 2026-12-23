@@ -218,7 +218,7 @@ export function InspectorPanel({
     const favorites = presets.filter((p) => p.isCustom);
 
     return (
-      <section className="space-y-2.5">
+      <section id="wm-settings" className="space-y-2.5">
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
             <h3 className="text-[13px] font-semibold text-[#F4F3EF]">
@@ -838,15 +838,19 @@ export function InspectorPanel({
                 <div className="px-2.5 py-2 rounded-lg bg-[#0D0D10] border border-white/[0.06] text-[11px] text-[#A1A1AA] leading-relaxed space-y-1.5">
                   <div>
                     Chữ chính / phụ, phông, màu sắc và hiệu ứng được chỉnh tại{' '}
-                    <strong className="text-[#F4F3EF]">Thiết lập Watermark</strong> (tab
-                    Anti-AI, dưới mục Truy vết &amp; nhãn bản quyền). Ảnh xem trước cập nhật ngay.
+                    <strong className="text-[#F4F3EF]">Thiết lập Watermark</strong> (ngay bên
+                    dưới, cuối tab này). Ảnh xem trước cập nhật ngay.
                   </div>
                   <button
                     type="button"
-                    onClick={() => setTab('antiai')}
+                    onClick={() =>
+                      document
+                        .getElementById('wm-settings')
+                        ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                    }
                     className="text-[#E5A93B] hover:text-[#F0B84F] font-semibold cursor-pointer"
                   >
-                    Mở Thiết lập Watermark →
+                    Xuống Thiết lập Watermark ↓
                   </button>
                 </div>
               )}
@@ -1391,6 +1395,9 @@ export function InspectorPanel({
               )}
             </CollapsibleSection>
 
+            <hr className="border-white/[0.07]" />
+
+            {renderWatermarkSettings()}
           </>
         )}
 
@@ -1693,10 +1700,6 @@ export function InspectorPanel({
                 <span>Đóng khung tối bảo vệ quanh ảnh</span>
               </label>
             </section>
-
-            <hr className="border-white/[0.07]" />
-
-            {renderWatermarkSettings()}
           </>
         )}
 

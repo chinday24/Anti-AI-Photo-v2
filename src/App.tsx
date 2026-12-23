@@ -17,10 +17,13 @@ import {
   Lock,
   Maximize2,
   Minus,
+  Moon,
   Plus,
   SlidersHorizontal,
   Stamp,
+  Sun,
 } from 'lucide-react';
+import { applyTheme, getStoredTheme, type ThemeMode } from './utils/theme';
 import { CanvasStage } from './components/CanvasStage';
 import { DriveManagerView } from './components/DriveManagerView';
 import { ExportView } from './components/ExportView';
@@ -441,6 +444,14 @@ export default function App() {
       return next;
     });
   };
+  const [theme, setTheme] = useState<ThemeMode>(getStoredTheme);
+  const toggleTheme = useCallback(() => {
+    setTheme((prev) => {
+      const next: ThemeMode = prev === 'light' ? 'dark' : 'light';
+      applyTheme(next);
+      return next;
+    });
+  }, []);
   const [driveConnected, setDriveConnected] = useState(false);
   const [driveReconnecting, setDriveReconnecting] = useState(false);
   const [isSigningIn, setIsSigningIn] = useState(false);
@@ -2172,6 +2183,16 @@ export default function App() {
 
         {/* Zone 3: License / 1-Hour Trial countdown badge + Primary action (NO Admin button) */}
         <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={toggleTheme}
+            data-testid="theme-toggle"
+            title={theme === 'light' ? 'Chuyển sang giao diện tối' : 'Chuyển sang giao diện sáng'}
+            aria-label={theme === 'light' ? 'Chuyển sang giao diện tối' : 'Chuyển sang giao diện sáng'}
+            className="w-9 h-9 rounded-xl inline-flex items-center justify-center shrink-0 border border-white/[0.12] bg-white/[0.06] hover:bg-white/[0.12] text-[#E4E4E7] transition-colors cursor-pointer"
+          >
+            {theme === 'light' ? <Moon className="w-4 h-4" /> : <Sun className="w-4 h-4" />}
+          </button>
           {(() => {
             const isCheckingInitial = !trialSyncedOnce && !activeLicense && !trialState;
             return (
