@@ -4,6 +4,15 @@ export type ExportFormat = 'image/jpeg' | 'image/webp' | 'image/png';
 export type ActiveView = 'studio' | 'edit' | 'local' | 'export' | 'manager';
 
 export type WatermarkGridStyle = 'square' | 'diagonal' | 'lines';
+export type WatermarkFontFamily =
+  | 'jakarta'
+  | 'arial'
+  | 'tahoma'
+  | 'segoe'
+  | 'times'
+  | 'georgia'
+  | 'courier'
+  | 'impact';
 export type FaceZonePreset = 'baby_seated' | 'portrait_upper' | 'center' | 'custom';
 
 export interface DetectedFacePoint {
@@ -45,6 +54,11 @@ export interface WatermarkConfig {
   uppercase: boolean;
   fontWeight: 'normal' | 'bold';
   letterSpacing: number; // 0 to 8
+  fontFamily?: WatermarkFontFamily; // text font for all watermark lines
+  fontItalic?: boolean; // italic main/sub text
+  subFontScale?: number; // 0.25 to 1.0 — subtext size relative to main text (default 0.44)
+  trackingFontScale?: number; // 0.25 to 1.0 — Anti-AI client tracking line size relative to main text (default 0.44)
+  cornerFontSize?: number; // 8 to 48 — corner copyright / photo code size (relative to 900px base, default 13)
   gridEnabled: boolean;
   gridStyle: WatermarkGridStyle;
   gridSpacing: number; // 24 to 160 px relative to base scale

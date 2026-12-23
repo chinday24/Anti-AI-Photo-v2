@@ -1,5 +1,9 @@
 import {createRoot} from 'react-dom/client';
 import App from './App.tsx';
 import './index.css';
+import { initSettingsPersistence } from './services/settingsPersist';
+
+// Restore the user's last settings before the first render
+initSettingsPersistence();
 
 createRoot(document.getElementById('root')!).render(<App />);

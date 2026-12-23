@@ -5,6 +5,7 @@ import type {
   PhotoItem,
   ProtectionConfig,
   WatermarkConfig,
+  WatermarkFontFamily,
 } from '../types/studio';
 import {
   detectFacesFromDrawable,
@@ -12,6 +13,37 @@ import {
 } from '../services/faceDetector';
 import { renderEditedToCanvas } from './photoEditEngine';
 import { hasActivePhotoEdit } from './photoEditLogic';
+
+export const WATERMARK_FONT_OPTIONS: Array<{
+  id: WatermarkFontFamily;
+  label: string;
+  stack: string;
+}> = [
+  { id: 'jakarta', label: 'Plus Jakarta (mặc định)', stack: '"Plus Jakarta Sans", system-ui, sans-serif' },
+  { id: 'arial', label: 'Arial', stack: 'Arial, "Helvetica Neue", sans-serif' },
+  { id: 'tahoma', label: 'Tahoma', stack: 'Tahoma, Verdana, sans-serif' },
+  { id: 'segoe', label: 'Segoe UI', stack: '"Segoe UI", system-ui, sans-serif' },
+  { id: 'times', label: 'Times New Roman', stack: '"Times New Roman", Times, serif' },
+  { id: 'georgia', label: 'Georgia', stack: 'Georgia, "Times New Roman", serif' },
+  { id: 'courier', label: 'Courier New', stack: '"Courier New", Courier, monospace' },
+  { id: 'impact', label: 'Impact', stack: 'Impact, "Arial Black", sans-serif' },
+];
+
+export const DEFAULT_SUB_FONT_SCALE = 0.44;
+export const DEFAULT_TRACKING_FONT_SCALE = 0.44;
+export const DEFAULT_CORNER_FONT_SIZE = 13;
+
+function getWatermarkFontStack(family?: WatermarkFontFamily): string {
+  return (
+    WATERMARK_FONT_OPTIONS.find((f) => f.id === family)?.stack ??
+    WATERMARK_FONT_OPTIONS[0].stack
+  );
+}
+
+function clampScale(value: number | undefined, fallback: number, min: number, max: number): number {
+  const n = typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+  return Math.max(min, Math.min(max, n));
+}
 
 const staticImageCache = new Map<string, HTMLImageElement>();
 const exportCanvasPool: HTMLCanvasElement[] = [];
@@ -470,8 +502,15 @@ export async function renderProtectedCanvas(
     const borderPad = options.protection.addProofBorder
       ? Math.max(18, Math.round(Math.min(imgW, imgH) * 0.032))
       : 0;
+    const cornerFontPx = Math.max(
+      8,
+      Math.round(
+        clampScale(options.watermark.cornerFontSize, DEFAULT_CORNER_FONT_SIZE, 6, 60) *
+          (Math.min(imgW, imgH) / 900)
+      )
+    );
     const footerExtra = options.protection.addProofBorder
-      ? Math.max(30, Math.round(borderPad * 1.15))
+      ? Math.max(30, Math.round(borderPad * 1.15), Math.round(cornerFontPx * 1.7))
       : 0;
 
     const outW = imgW + borderPad * 2;
@@ -577,7 +616,23 @@ export async function renderProtectedCanvas(
     const prot = options.protection;
     const baseScale = Math.min(imgW, imgH) / 900;
     const fontSize = Math.max(11, Math.round(wm.fontSize * baseScale));
-    const subFontSize = Math.max(8, Math.round(fontSize * 0.44));
+    const subFontSize = Math.max(
+      8,
+      Math.round(fontSize * clampScale(wm.subFontScale, DEFAULT_SUB_FONT_SCALE, 0.2, 1.2))
+    );
+    const trackingFontSize = Math.max(
+      8,
+      Math.round(
+        fontSize * clampScale(wm.trackingFontScale, DEFAULT_TRACKING_FONT_SCALE, 0.2, 1.2)
+      )
+    );
+    const fontStack = getWatermarkFontStack(wm.fontFamily);
+    const italicPrefix = wm.fontItalic ? 'italic ' : '';
+    const mainFont = `${italicPrefix}${wm.fontWeight === 'bold' ? '700' : '500'} ${fontSize}px ${fontStack}`;
+    const line2FontSize = (isAlternateRow: boolean) =>
+      isAlternateRow && trackingLine ? trackingFontSize : subFontSize;
+    const line2Font = (isAlternateRow: boolean) =>
+      `${italicPrefix}500 ${line2FontSize(isAlternateRow)}px ${fontStack}`;
     const letterSpacing = wm.letterSpacing * baseScale;
     const subLetterSpacing = Math.max(1, letterSpacing * 0.65);
 
@@ -846,7 +901,7 @@ export async function renderProtectedCanvas(
     if (showText) {
       if (mainText.trim()) totalBlockH += fontSize;
       const line2 = isAlternateRow && trackingLine ? trackingLine : subText;
-      if (line2.trim()) totalBlockH += subFontSize * 1.45;
+      if (line2.trim()) totalBlockH += line2FontSize(isAlternateRow) * 1.45;
     }
 
     let curY = -totalBlockH / 2;
@@ -868,7 +923,7 @@ export async function renderProtectedCanvas(
     if (showText) {
       const line2 = isAlternateRow && trackingLine ? trackingLine : subText;
       if (mainText.trim()) {
-        ctx.font = `${wm.fontWeight === 'bold' ? '700' : '500'} ${fontSize}px "Plus Jakarta Sans", system-ui, sans-serif`;
+        ctx.font = mainFont;
         drawSpacedText(
           ctx,
           mainText,
@@ -880,13 +935,14 @@ export async function renderProtectedCanvas(
         curY += fontSize * 1.12;
       }
       if (line2.trim()) {
-        ctx.font = `500 ${subFontSize}px "Plus Jakarta Sans", system-ui, sans-serif`;
-        ctx.lineWidth = Math.max(0.75, subFontSize * 0.05);
+        const l2Size = line2FontSize(isAlternateRow);
+        ctx.font = line2Font(isAlternateRow);
+        ctx.lineWidth = Math.max(0.75, l2Size * 0.05);
         drawSpacedText(
           ctx,
           line2,
           0,
-          curY + subFontSize * 0.55,
+          curY + l2Size * 0.55,
           subLetterSpacing,
           useOutline
         );
@@ -897,16 +953,15 @@ export async function renderProtectedCanvas(
   };
 
   // Compute stamp bounding metrics for spacing
-  ctx.font = `${wm.fontWeight === 'bold' ? '700' : '500'} ${fontSize}px "Plus Jakarta Sans", system-ui, sans-serif`;
+  ctx.font = mainFont;
   const mainW = showText ? measureSpacedText(ctx, mainText || 'WATERMARK', letterSpacing) : 0;
-  ctx.font = `500 ${subFontSize}px "Plus Jakarta Sans", system-ui, sans-serif`;
-  const subW = showText
-    ? measureSpacedText(
-        ctx,
-        trackingLine.length > subText.length ? trackingLine : subText,
-        subLetterSpacing
-      )
-    : 0;
+  ctx.font = line2Font(false);
+  const subOnlyW = showText ? measureSpacedText(ctx, subText, subLetterSpacing) : 0;
+  ctx.font = line2Font(true);
+  const trackingW =
+    showText && trackingLine ? measureSpacedText(ctx, trackingLine, subLetterSpacing) : 0;
+  const subW = Math.max(subOnlyW, trackingW);
+  const maxLine2Size = Math.max(subFontSize, trackingLine ? trackingFontSize : 0);
   const logoW = showLogo && logoImg ? fontSize * 2.2 * wm.logoScale : 0;
   const logoH =
     showLogo && logoImg
@@ -914,7 +969,11 @@ export async function renderProtectedCanvas(
       : 0;
 
   const stampW = Math.max(fontSize * 4.5, mainW, subW, logoW);
-  const stampH = Math.max(fontSize * 2.2, logoH + fontSize * 1.6);
+  const stampH = Math.max(
+    fontSize * 2.2,
+    logoH + fontSize * 1.6,
+    (showLogo ? logoH + fontSize * 0.28 : 0) + fontSize * 1.12 + maxLine2Size * 1.45
+  );
 
   const stepX = Math.max(stampW * 1.05, stampW * wm.spacingX);
   const stepY = Math.max(stampH * 1.15, stampH * wm.spacingY * 1.15);
@@ -1002,7 +1061,7 @@ export async function renderProtectedCanvas(
       if (showText) {
         if (mainText.trim()) totalBlockH += fontSize;
         const line2 = isAlternateRow && trackingLine ? trackingLine : subText;
-        if (line2.trim()) totalBlockH += subFontSize * 1.45;
+        if (line2.trim()) totalBlockH += line2FontSize(isAlternateRow) * 1.45;
       }
 
       let curY = -totalBlockH / 2;
@@ -1018,14 +1077,15 @@ export async function renderProtectedCanvas(
       if (showText) {
         const line2 = isAlternateRow && trackingLine ? trackingLine : subText;
         if (mainText.trim()) {
-          targetCtx.font = `${wm.fontWeight === 'bold' ? '700' : '500'} ${fontSize}px "Plus Jakarta Sans", system-ui, sans-serif`;
+          targetCtx.font = mainFont;
           drawSpacedText(targetCtx, mainText, 0, curY + fontSize / 2, letterSpacing, useOutline);
           curY += fontSize * 1.12;
         }
         if (line2.trim()) {
-          targetCtx.font = `500 ${subFontSize}px "Plus Jakarta Sans", system-ui, sans-serif`;
-          targetCtx.lineWidth = Math.max(0.75, subFontSize * 0.05);
-          drawSpacedText(targetCtx, line2, 0, curY + subFontSize * 0.55, subLetterSpacing, useOutline);
+          const l2Size = line2FontSize(isAlternateRow);
+          targetCtx.font = line2Font(isAlternateRow);
+          targetCtx.lineWidth = Math.max(0.75, l2Size * 0.05);
+          drawSpacedText(targetCtx, line2, 0, curY + l2Size * 0.55, subLetterSpacing, useOutline);
         }
       }
 
@@ -1162,7 +1222,8 @@ export async function renderProtectedCanvas(
 
   // 2. Subtle inner corner stamps (when proof border is off)
   if (borderPad === 0 && (wm.showCornerStamp || wm.showPhotoCode)) {
-    const stripH = Math.max(24, Math.round(32 * baseScale));
+    const stampFont = cornerFontPx;
+    const stripH = Math.max(24, Math.round(32 * baseScale), Math.round(stampFont * 2.4));
     const grad = ctx.createLinearGradient(0, imgH - stripH * 1.9, 0, imgH);
     grad.addColorStop(0, 'rgba(0,0,0,0)');
     grad.addColorStop(1, 'rgba(0,0,0,0.56)');
@@ -1171,7 +1232,6 @@ export async function renderProtectedCanvas(
 
     const padX = Math.max(12, Math.round(18 * baseScale));
     const padY = Math.max(10, Math.round(14 * baseScale));
-    const stampFont = Math.max(10, Math.round(13 * baseScale));
 
     ctx.shadowColor = 'rgba(0,0,0,0.6)';
     ctx.shadowBlur = 4;
@@ -1179,7 +1239,7 @@ export async function renderProtectedCanvas(
     ctx.textBaseline = 'bottom';
 
     if (wm.showCornerStamp && wm.cornerText.trim()) {
-      ctx.font = `500 ${stampFont}px "Plus Jakarta Sans", system-ui, sans-serif`;
+      ctx.font = `${italicPrefix}500 ${stampFont}px ${fontStack}`;
       ctx.textAlign = 'left';
       ctx.fillText(wm.cornerText.trim(), padX, imgH - padY);
     }
@@ -1195,13 +1255,13 @@ export async function renderProtectedCanvas(
 
   // 3. Proof border footer metadata
   if (borderPad > 0) {
-    const footerFont = Math.max(10, Math.round(13 * baseScale));
+    const footerFont = cornerFontPx;
     const footerY = imgH + borderPad + footerExtra * 0.55;
     ctx.fillStyle = 'rgba(244, 243, 239, 0.78)';
     ctx.textBaseline = 'middle';
 
     if (wm.showCornerStamp && wm.cornerText.trim()) {
-      ctx.font = `500 ${footerFont}px "Plus Jakarta Sans", system-ui, sans-serif`;
+      ctx.font = `${italicPrefix}500 ${footerFont}px ${fontStack}`;
       ctx.textAlign = 'left';
       ctx.fillText(wm.cornerText.trim(), borderPad, footerY);
     }

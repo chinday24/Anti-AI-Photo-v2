@@ -133,6 +133,7 @@ import {
   getOriginalPhotoCode,
   renderProtectedCanvas,
 } from './utils/watermarkEngine';
+import { STORAGE_UI_PREFS_KEY } from './services/settingsPersist';
 
 const STORAGE_PRESETS_KEY = 'anban_custom_presets_v1';
 const STORAGE_ALBUM_KEY = 'anban_album_meta_v1';
@@ -149,6 +150,16 @@ const VALID_CONTENT_MODES = new Set(['text', 'logo', 'both']);
 const VALID_PATTERN_MODES = new Set(['tile', 'stagger', 'crosshatch', 'center_tile']);
 const VALID_GRID_STYLES = new Set(['square', 'diagonal', 'lines']);
 const VALID_FACE_PRESETS = new Set(['baby_seated', 'portrait_upper', 'center', 'custom']);
+const VALID_FONT_FAMILIES = new Set([
+  'jakarta',
+  'arial',
+  'tahoma',
+  'segoe',
+  'times',
+  'georgia',
+  'courier',
+  'impact',
+]);
 
 function clampNum(value: unknown, fallback: number, min: number, max: number): number {
   const n = typeof value === 'number' ? value : Number(value);
@@ -201,6 +212,14 @@ function loadSavedWatermark(): WatermarkConfig {
     merged.spacingX = clampNum(parsed.spacingX, DEFAULT_WATERMARK.spacingX, 0.8, 4);
     merged.spacingY = clampNum(parsed.spacingY, DEFAULT_WATERMARK.spacingY, 0.8, 4);
     merged.logoScale = clampNum(parsed.logoScale, DEFAULT_WATERMARK.logoScale, 0.3, 3);
+    merged.letterSpacing = clampNum(parsed.letterSpacing, DEFAULT_WATERMARK.letterSpacing, 0, 12);
+    merged.subFontScale = clampNum(parsed.subFontScale, 0.44, 0.2, 1.2);
+    merged.trackingFontScale = clampNum(parsed.trackingFontScale, 0.44, 0.2, 1.2);
+    merged.cornerFontSize = Math.round(clampNum(parsed.cornerFontSize, 13, 8, 48));
+    merged.fontItalic = parsed.fontItalic === true;
+    merged.fontFamily = VALID_FONT_FAMILIES.has(String(parsed.fontFamily))
+      ? parsed.fontFamily
+      : 'jakarta';
     if (merged.logoDataUrl !== null && typeof merged.logoDataUrl !== 'string') {
       merged.logoDataUrl = null;
     }
@@ -232,6 +251,26 @@ function loadSavedExportPrefs(): {
       preserveDriveNames: typeof parsed.preserveDriveNames === 'boolean' ? parsed.preserveDriveNames : defaults.preserveDriveNames,
       sharePublic: typeof parsed.sharePublic === 'boolean' ? parsed.sharePublic : defaults.sharePublic,
       lockViewerDownload: typeof parsed.lockViewerDownload === 'boolean' ? parsed.lockViewerDownload : defaults.lockViewerDownload,
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+const VALID_ACTIVE_VIEWS = new Set(['studio', 'edit', 'local', 'export', 'manager']);
+
+function loadSavedUiPrefs(): { activeView: ActiveView; showFaceGuide: boolean } {
+  const defaults = { activeView: 'studio' as ActiveView, showFaceGuide: true };
+  try {
+    const raw = localStorage.getItem(STORAGE_UI_PREFS_KEY);
+    if (!raw) return defaults;
+    const parsed = JSON.parse(raw) as { activeView?: string; showFaceGuide?: boolean };
+    return {
+      activeView: VALID_ACTIVE_VIEWS.has(String(parsed.activeView))
+        ? (parsed.activeView as ActiveView)
+        : defaults.activeView,
+      showFaceGuide:
+        typeof parsed.showFaceGuide === 'boolean' ? parsed.showFaceGuide : defaults.showFaceGuide,
     };
   } catch {
     return defaults;
@@ -377,7 +416,9 @@ export default function App() {
   const isDesktop =
     typeof window !== 'undefined' && Boolean(window.antiAiDesktop?.isElectron);
   const [desktopZoomPct, setDesktopZoomPct] = useState(100);
-  const [activeView, setActiveView] = useState<ActiveView>('studio');
+  const [activeView, setActiveView] = useState<ActiveView>(
+    () => loadSavedUiPrefs().activeView
+  );
   const [photos, setPhotos] = useState<PhotoItem[]>([]);
   const [activePhotoId, setActivePhotoId] = useState<string | null>(null);
   const [nextCodeNum, setNextCodeNum] = useState<number>(1);
@@ -474,7 +515,9 @@ export default function App() {
   const [historyError, setHistoryError] = useState<string | null>(null);
 
   const [copiedFeedback, setCopiedFeedback] = useState(false);
-  const [showFaceGuide, setShowFaceGuide] = useState(true);
+  const [showFaceGuide, setShowFaceGuide] = useState<boolean>(
+    () => loadSavedUiPrefs().showFaceGuide
+  );
   const [globalDragging, setGlobalDragging] = useState(false);
 
   const [toast, setToast] = useState<{
@@ -1054,6 +1097,30 @@ export default function App() {
     }
   }, [exportIncludeWatermark, preserveDriveNames, sharePublic, lockViewerDownload]);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        STORAGE_UI_PREFS_KEY,
+        JSON.stringify({ activeView, showFaceGuide })
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }, [activeView, showFaceGuide]);
+
+  // Browser build: warn before closing the tab while saving / uploading.
+  // (The desktop .exe shows its own native "Thoát?" dialog from Electron.)
+  const outputBusy = Boolean(localProgress || driveProgress);
+  useEffect(() => {
+    if (isDesktop || !outputBusy) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [isDesktop, outputBusy]);
+
   const activePhoto = photos.find((p) => p.id === activePhotoId) ?? null;
   const allPresets = [...BUILTIN_PRESETS, ...customPresets];
 
@@ -1517,6 +1584,12 @@ export default function App() {
   };
 
   const handleCancelLocalSave = () => {
+    if (!localAbortRef.current) return;
+    const ok = window.confirm(
+      'Bạn có chắc muốn DỪNG lưu ảnh không?\n\n' +
+        'Các ảnh chưa xử lý xong sẽ KHÔNG được lưu. Ảnh đã lưu xong vẫn giữ nguyên.'
+    );
+    if (!ok) return;
     localAbortRef.current?.abort();
     notify('Đang dừng lưu file tại máy tính...', 'info');
   };
@@ -1537,6 +1610,12 @@ export default function App() {
 
   const handleApplyPreset = (preset: WatermarkPreset) => {
     setWatermark((prev) => ({
+      // Keep the user's text style when a preset does not define it
+      fontFamily: prev.fontFamily,
+      fontItalic: prev.fontItalic,
+      subFontScale: prev.subFontScale,
+      trackingFontScale: prev.trackingFontScale,
+      cornerFontSize: prev.cornerFontSize,
       ...preset.watermark,
       logoDataUrl: preset.watermark.logoDataUrl ?? prev.logoDataUrl,
     }));
@@ -1791,6 +1870,12 @@ export default function App() {
   };
 
   const handleCancelExport = () => {
+    if (!exportAbortRef.current) return;
+    const ok = window.confirm(
+      'Bạn có chắc muốn DỪNG tải ảnh lên Google Drive không?\n\n' +
+        'Các ảnh chưa tải xong sẽ KHÔNG có trên Drive.'
+    );
+    if (!ok) return;
     exportAbortRef.current?.abort();
     notify('Đang dừng xuất ảnh sau khi hoàn tất các ảnh hiện tại...', 'info');
   };
@@ -2380,14 +2465,9 @@ export default function App() {
               photo={activePhoto}
               watermark={watermark}
               protection={protection}
-              copiedFeedback={copiedFeedback}
               showFaceGuide={showFaceGuide}
-              onChangeWatermark={(patch) =>
-                setWatermark((prev) => ({ ...prev, ...patch }))
-              }
               onAddFiles={handleAddFiles}
               onPasteClick={handlePasteFromClipboardButton}
-              onCopyImage={handleCopyActiveImage}
               onNotify={notify}
             />
             <InspectorPanel

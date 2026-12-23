@@ -453,7 +453,9 @@ export function LocalSaveView({
                 : isAllLinked
                   ? `Sẵn sàng (${summary.linkedCount})`
                   : canDirectWrite
-                    ? `Chọn thư mục khi lưu`
+                    ? sourceInfo.savedRootName
+                      ? `Lưu vào "${sourceInfo.savedRootName}"`
+                      : `Chọn thư mục khi lưu`
                     : 'Dùng chế độ ZIP'}
             </div>
           </div>
@@ -891,9 +893,19 @@ export function LocalSaveView({
                 selectedPhotos.length > 0 &&
                 !isAllLinked && (
                   <div className="p-3 rounded-lg bg-[#1A1A20] border border-white/[0.08] text-xs text-[#D4D4D8] leading-relaxed">
-                    Khi bấm lưu đè, hãy chọn đúng thư mục gốc{' '}
-                    <strong className="text-[#F4F3EF]">{rootDisplayName}</strong>{' '}
-                    để ghi đè chính xác từng ảnh có sẵn (không tạo file rác).
+                    {sourceInfo.savedRootName ? (
+                      <>
+                        Ảnh sẽ được lưu thẳng vào thư mục đã mở{' '}
+                        <strong className="text-[#F4F3EF]">{sourceInfo.savedRootName}</strong>
+                        , giữ nguyên đúng cấu trúc thư mục con (không cần chọn lại).
+                      </>
+                    ) : (
+                      <>
+                        Chưa mở thư mục nào. Khi bấm lưu đè, hãy chọn thư mục gốc{' '}
+                        <strong className="text-[#F4F3EF]">{rootDisplayName}</strong>
+                        . Lần sau sẽ tự lưu thẳng vào thư mục này.
+                      </>
+                    )}
                   </div>
                 )}
 

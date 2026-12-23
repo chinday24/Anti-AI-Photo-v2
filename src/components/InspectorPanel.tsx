@@ -1,4 +1,5 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { STORAGE_INSPECTOR_PREFS_KEY } from '../services/settingsPersist';
 import {
   BookmarkPlus,
   ChevronRight,
@@ -29,9 +30,16 @@ import type {
   PhotoItem,
   ProtectionConfig,
   WatermarkConfig,
+  WatermarkFontFamily,
   WatermarkGridStyle,
   WatermarkPreset,
 } from '../types/studio';
+import {
+  DEFAULT_CORNER_FONT_SIZE,
+  DEFAULT_SUB_FONT_SCALE,
+  DEFAULT_TRACKING_FONT_SCALE,
+  WATERMARK_FONT_OPTIONS,
+} from '../utils/watermarkEngine';
 
 interface InspectorPanelProps {
   watermark: WatermarkConfig;
@@ -57,6 +65,42 @@ const PATTERN_OPTIONS: Array<{ id: PatternMode; label: string }> = [
   { id: 'center_tile', label: 'Giữa + Chéo' },
 ];
 
+const DEFAULT_OPEN_SECTIONS = {
+  presets: true,
+  content: true,
+  layout: true,
+  grid: false,
+  face: true,
+  style: false,
+};
+
+function loadInspectorPrefs(): {
+  tab: 'watermark' | 'antiai' | 'export';
+  openSections: typeof DEFAULT_OPEN_SECTIONS;
+} {
+  const defaults = { tab: 'watermark' as const, openSections: { ...DEFAULT_OPEN_SECTIONS } };
+  try {
+    const raw = localStorage.getItem(STORAGE_INSPECTOR_PREFS_KEY);
+    if (!raw) return defaults;
+    const parsed = JSON.parse(raw) as {
+      tab?: string;
+      openSections?: Partial<Record<keyof typeof DEFAULT_OPEN_SECTIONS, unknown>>;
+    };
+    const tab =
+      parsed.tab === 'watermark' || parsed.tab === 'antiai' || parsed.tab === 'export'
+        ? parsed.tab
+        : defaults.tab;
+    const openSections = { ...DEFAULT_OPEN_SECTIONS };
+    for (const key of Object.keys(DEFAULT_OPEN_SECTIONS) as Array<keyof typeof DEFAULT_OPEN_SECTIONS>) {
+      const v = parsed.openSections?.[key];
+      if (typeof v === 'boolean') openSections[key] = v;
+    }
+    return { tab, openSections };
+  } catch {
+    return defaults;
+  }
+}
+
 const ANTI_AI_LEVELS_PRIMARY: AntiAiLevel[] = ['off', 'medium', 'strong'];
 const ANTI_AI_LEVELS_HIGH: AntiAiLevel[] = ['max', 'extreme'];
 
@@ -76,17 +120,26 @@ export function InspectorPanel({
   onOpenExportView,
   onNotify,
 }: InspectorPanelProps) {
-  const [tab, setTab] = useState<'watermark' | 'antiai' | 'export'>('watermark');
+  const [tab, setTab] = useState<'watermark' | 'antiai' | 'export'>(
+    () => loadInspectorPrefs().tab
+  );
   const [presetName, setPresetName] = useState('');
   const [showSavePreset, setShowSavePreset] = useState(false);
-  const [openSections, setOpenSections] = useState({
-    presets: true,
-    content: true,
-    layout: true,
-    grid: false,
-    face: true,
-    style: false,
-  });
+  const [openSections, setOpenSections] = useState(
+    () => loadInspectorPrefs().openSections
+  );
+
+  // Remember the last tab & open sections for next time
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        STORAGE_INSPECTOR_PREFS_KEY,
+        JSON.stringify({ tab, openSections })
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }, [tab, openSections]);
   const logoInputRef = useRef<HTMLInputElement | null>(null);
 
   const toggleSection = (key: keyof typeof openSections) => {
@@ -367,7 +420,65 @@ export function InspectorPanel({
                       />
                       <span>In đậm</span>
                     </label>
+                    <label className="flex items-center gap-2 text-xs text-[#D4D4D8] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(watermark.fontItalic)}
+                        onChange={(e) =>
+                          onChangeWatermark({ fontItalic: e.target.checked })
+                        }
+                        className="accent-[#E5A93B]"
+                      />
+                      <span>In nghiêng</span>
+                    </label>
                   </div>
+                  <div className="space-y-1">
+                    <label className="block text-xs text-[#A1A1AA]">
+                      Phông chữ
+                    </label>
+                    <select
+                      value={watermark.fontFamily ?? 'jakarta'}
+                      onChange={(e) =>
+                        onChangeWatermark({
+                          fontFamily: e.target.value as WatermarkFontFamily,
+                        })
+                      }
+                      className="w-full px-3 py-2 rounded-md bg-[#0B0B0C] border border-white/[0.12] text-xs text-[#F4F3EF] cursor-pointer"
+                    >
+                      {WATERMARK_FONT_OPTIONS.map((f) => (
+                        <option key={f.id} value={f.id}>
+                          {f.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <SliderRow
+                    label="Cỡ chữ chính"
+                    value={watermark.fontSize}
+                    min={10}
+                    max={96}
+                    step={1}
+                    display={`${watermark.fontSize} px`}
+                    onChange={(v) => onChangeWatermark({ fontSize: v })}
+                  />
+                  <SliderRow
+                    label="Cỡ chữ dòng phụ"
+                    value={watermark.subFontScale ?? DEFAULT_SUB_FONT_SCALE}
+                    min={0.2}
+                    max={1.2}
+                    step={0.02}
+                    display={`${Math.round((watermark.subFontScale ?? DEFAULT_SUB_FONT_SCALE) * 100)}%`}
+                    onChange={(v) => onChangeWatermark({ subFontScale: v })}
+                  />
+                  <SliderRow
+                    label="Giãn cách chữ"
+                    value={watermark.letterSpacing}
+                    min={0}
+                    max={12}
+                    step={0.5}
+                    display={`${watermark.letterSpacing}`}
+                    onChange={(v) => onChangeWatermark({ letterSpacing: v })}
+                  />
                 </div>
               )}
 
@@ -474,15 +585,6 @@ export function InspectorPanel({
                   step={0.01}
                   display={`${Math.round(watermark.opacity * 100)}%`}
                   onChange={(v) => onChangeWatermark({ opacity: v })}
-                />
-                <SliderRow
-                  label="Cỡ chữ"
-                  value={watermark.fontSize}
-                  min={14}
-                  max={64}
-                  step={1}
-                  display={`${watermark.fontSize} px`}
-                  onChange={(v) => onChangeWatermark({ fontSize: v })}
                 />
                 <SliderRow
                   label="Giãn ngang"
@@ -1001,6 +1103,47 @@ export function InspectorPanel({
 
         {tab === 'antiai' && (
           <>
+            {/* Watermark text size & text content (also editable from the Anti-AI tab) */}
+            <section className="space-y-2.5">
+              <h3 className="text-[13px] font-semibold text-[#F4F3EF]">
+                Chữ watermark
+              </h3>
+              <input
+                type="text"
+                value={watermark.text}
+                onChange={(e) => onChangeWatermark({ text: e.target.value })}
+                placeholder="© Tên Studio của bạn"
+                className="w-full px-3 py-2 rounded-md bg-[#0B0B0C] border border-white/[0.12] text-sm text-[#F4F3EF] placeholder:text-[#71717A]"
+              />
+              <input
+                type="text"
+                value={watermark.subtext}
+                onChange={(e) => onChangeWatermark({ subtext: e.target.value })}
+                placeholder="Dòng phụ (tuỳ chọn)"
+                className="w-full px-3 py-2 rounded-md bg-[#0B0B0C] border border-white/[0.12] text-xs text-[#F4F3EF] placeholder:text-[#71717A]"
+              />
+              <SliderRow
+                label="Cỡ chữ chính"
+                value={watermark.fontSize}
+                min={10}
+                max={96}
+                step={1}
+                display={`${watermark.fontSize} px`}
+                onChange={(v) => onChangeWatermark({ fontSize: v })}
+              />
+              <SliderRow
+                label="Cỡ chữ dòng phụ"
+                value={watermark.subFontScale ?? DEFAULT_SUB_FONT_SCALE}
+                min={0.2}
+                max={1.2}
+                step={0.02}
+                display={`${Math.round((watermark.subFontScale ?? DEFAULT_SUB_FONT_SCALE) * 100)}%`}
+                onChange={(v) => onChangeWatermark({ subFontScale: v })}
+              />
+            </section>
+
+            <hr className="border-white/[0.07]" />
+
             {/* Quick Anti-AI Strength Selector */}
             <section className="space-y-3">
               <div>
@@ -1202,6 +1345,17 @@ export function InspectorPanel({
                   className="w-full px-3 py-2 rounded-md bg-[#0B0B0C] border border-white/[0.12] text-xs text-[#F4F3EF]"
                 />
               )}
+              {protection.clientTrackingEnabled && (
+                <SliderRow
+                  label="Cỡ chữ tên khách"
+                  value={watermark.trackingFontScale ?? DEFAULT_TRACKING_FONT_SCALE}
+                  min={0.2}
+                  max={1.2}
+                  step={0.02}
+                  display={`${Math.round((watermark.trackingFontScale ?? DEFAULT_TRACKING_FONT_SCALE) * 100)}%`}
+                  onChange={(v) => onChangeWatermark({ trackingFontScale: v })}
+                />
+              )}
 
               <label className="flex items-center gap-2 text-xs text-[#D4D4D8] cursor-pointer">
                 <input
@@ -1236,6 +1390,18 @@ export function InspectorPanel({
                 />
                 <span>In mã ảnh gốc (vd: DSC_0001) để khách báo chọn</span>
               </label>
+
+              {(watermark.showCornerStamp || watermark.showPhotoCode) && (
+                <SliderRow
+                  label="Cỡ chữ bản quyền / mã ảnh"
+                  value={watermark.cornerFontSize ?? DEFAULT_CORNER_FONT_SIZE}
+                  min={8}
+                  max={48}
+                  step={1}
+                  display={`${watermark.cornerFontSize ?? DEFAULT_CORNER_FONT_SIZE} px`}
+                  onChange={(v) => onChangeWatermark({ cornerFontSize: v })}
+                />
+              )}
 
               <label className="flex items-center gap-2 text-xs text-[#D4D4D8] cursor-pointer">
                 <input

@@ -14,6 +14,8 @@ if (!gotSingleInstanceLock) {
 
 let mainWindow = null;
 let powerBlockerId = null;
+let exportActive = false; // true while saving / uploading photos
+let quitConfirmed = false; // user already confirmed closing
 let localServer = null;
 let localServerUrl = null;
 
@@ -299,7 +301,29 @@ function createWindow() {
   mainWindow.on('move', scheduleSave);
   mainWindow.on('maximize', scheduleSave);
   mainWindow.on('unmaximize', scheduleSave);
-  mainWindow.on('close', () => {
+  mainWindow.on('close', (event) => {
+    // Ask before closing the app (stronger warning while saving / uploading)
+    if (!quitConfirmed && mainWindow && !mainWindow.isDestroyed()) {
+      const choice = dialog.showMessageBoxSync(mainWindow, {
+        type: 'warning',
+        buttons: ['Thoát', 'Ở lại'],
+        defaultId: 1,
+        cancelId: 1,
+        noLink: true,
+        title: 'Thoát Anti AI Photo?',
+        message: exportActive
+          ? 'Phần mềm ĐANG LƯU / TẢI ẢNH. Bạn có chắc muốn thoát không?'
+          : 'Bạn có chắc muốn thoát phần mềm không?',
+        detail: exportActive
+          ? 'Nếu thoát bây giờ, các ảnh chưa xử lý xong sẽ KHÔNG được lưu.'
+          : 'Cài đặt hiện tại đã được lưu tự động và sẽ được giữ lại cho lần mở sau.',
+      });
+      if (choice !== 0) {
+        event.preventDefault();
+        return;
+      }
+      quitConfirmed = true;
+    }
     if (saveTimer) clearTimeout(saveTimer);
     saveWindowState(mainWindow);
   });
@@ -388,6 +412,7 @@ function createWindow() {
 
 // IPC handlers for safe desktop controls & preventing Windows sleep during 500-1200 photo exports
 ipcMain.on('desktop:set-export-active', (_event, active) => {
+  exportActive = Boolean(active);
   if (active) {
     if (powerBlockerId === null || !powerSaveBlocker.isStarted(powerBlockerId)) {
       powerBlockerId = powerSaveBlocker.start('prevent-app-suspension');
@@ -396,6 +421,43 @@ ipcMain.on('desktop:set-export-active', (_event, active) => {
     powerSaveBlocker.stop(powerBlockerId);
     powerBlockerId = null;
   }
+});
+
+// Persist user settings to a file in userData so they survive restarts even if
+// the local server port (and therefore the localStorage origin) changes.
+function getUserSettingsPath() {
+  return path.join(app.getPath('userData'), 'user-settings.json');
+}
+
+ipcMain.on('desktop:settings-load-sync', (event) => {
+  try {
+    const raw = fs.readFileSync(getUserSettingsPath(), 'utf8');
+    const parsed = JSON.parse(raw);
+    event.returnValue = parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    event.returnValue = {};
+  }
+});
+
+function writeUserSettings(payload) {
+  if (!payload || typeof payload !== 'object') return false;
+  try {
+    const target = getUserSettingsPath();
+    const tmp = `${target}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(payload), 'utf8');
+    fs.renameSync(tmp, target);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+ipcMain.on('desktop:settings-save', (_event, payload) => {
+  writeUserSettings(payload);
+});
+
+ipcMain.on('desktop:settings-save-sync', (event, payload) => {
+  event.returnValue = writeUserSettings(payload);
 });
 
 ipcMain.handle('desktop:zoom-step', (_event, delta) => {

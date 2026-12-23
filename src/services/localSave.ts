@@ -356,26 +356,18 @@ export async function exportPhotosLocally(options: {
   let browserTargetRoot: DirHandleLike | null = null;
   let targetName = 'Thư mục máy tính';
 
-  const allLinkedElectron =
-    hasElectronWrite &&
-    photos.length > 0 &&
-    photos.every((p) => electronMetaMap.has(p.id));
-  const allLinkedBrowser =
-    !hasElectronWrite &&
-    photos.length > 0 &&
-    photos.every((p) => fileHandleMap.has(p.id));
+  const firstLinkedElectronRoot =
+    photos.map((p) => electronMetaMap.get(p.id)?.rootDir).find(Boolean) ?? null;
 
   if (hasElectronWrite) {
-    if (isOverwrite && allLinkedElectron) {
-      electronTargetRoot = electronMetaMap.get(photos[0].id)?.rootDir ?? lastElectronRootDir;
-      targetName = lastRootFolderName || electronTargetRoot || targetName;
-    } else if (isOverwrite && lastElectronRootDir) {
-      const picked = await window.antiAiDesktop!.selectLocalFolder!();
-      if (!picked) {
-        throw new DOMException('User cancelled folder picker', 'AbortError');
-      }
-      electronTargetRoot = picked;
-      targetName = picked.split(/[\\/]/).filter(Boolean).pop() || picked;
+    if (isOverwrite && (lastElectronRootDir || firstLinkedElectronRoot)) {
+      // Overwrite = write straight back into the folder that was opened, keeping
+      // its exact sub-folder structure. Never ask for another folder here.
+      electronTargetRoot = lastElectronRootDir ?? firstLinkedElectronRoot;
+      targetName =
+        lastRootFolderName ||
+        electronTargetRoot?.split(/[\\/]/).filter(Boolean).pop() ||
+        targetName;
     } else {
       const picked = await window.antiAiDesktop!.selectLocalFolder!();
       if (!picked) {
@@ -383,9 +375,14 @@ export async function exportPhotosLocally(options: {
       }
       electronTargetRoot = picked;
       targetName = picked.split(/[\\/]/).filter(Boolean).pop() || picked;
+      if (isOverwrite) {
+        // Remember this folder so the next overwrite goes straight back into it
+        lastElectronRootDir = picked;
+        lastRootFolderName = targetName;
+      }
     }
   } else {
-    if (isOverwrite && allLinkedBrowser && lastRootDirHandle) {
+    if (isOverwrite && lastRootDirHandle) {
       const granted = await ensureDirPermission(lastRootDirHandle, 'readwrite');
       if (!granted) {
         throw new Error('Bạn chưa cấp quyền ghi đè vào thư mục gốc đã chọn.');
@@ -416,6 +413,10 @@ export async function exportPhotosLocally(options: {
       }
       browserTargetRoot = picked;
       targetName = picked.name;
+      if (isOverwrite) {
+        lastRootDirHandle = picked;
+        lastRootFolderName = picked.name;
+      }
     }
   }
 
@@ -505,7 +506,9 @@ export async function exportPhotosLocally(options: {
             relativeFolder: relFolder,
             fileName: outName,
             bytes: new Uint8Array(ab),
-            overwriteOnly: isOverwrite,
+            // Linked photo: must replace its exact original file.
+            // Photo added another way: write into the opened folder, same sub-folders.
+            overwriteOnly: isOverwrite && Boolean(meta),
           });
           if (res.ok) {
             savedCount += 1;
@@ -518,20 +521,17 @@ export async function exportPhotosLocally(options: {
         } else {
           // Chrome / Edge File System Access API
           let handle: FileHandleLike | null = null;
-          if (isOverwrite && fileHandleMap.has(photo.id) && allLinkedBrowser) {
+          if (isOverwrite && fileHandleMap.has(photo.id)) {
             handle = fileHandleMap.get(photo.id) ?? null;
           } else if (browserTargetRoot) {
-            const targetDir = await getCachedDir(
-              browserTargetRoot,
-              subPath,
-              !isOverwrite
-            );
+            // Write into the opened folder, re-creating the same sub-folders
+            const targetDir = await getCachedDir(browserTargetRoot, subPath, true);
             if (!targetDir) {
               skippedFiles.push(subPath ? `${subPath}/${fileName}` : fileName);
             } else {
               try {
                 handle = await targetDir.getFileHandle(fileName, {
-                  create: !isOverwrite,
+                  create: true,
                 });
               } catch {
                 skippedFiles.push(subPath ? `${subPath}/${fileName}` : fileName);

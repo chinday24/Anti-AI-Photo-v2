@@ -33,6 +33,9 @@ interface AntiAiDesktopBridge {
   }) => Promise<{ ok: boolean; writtenPath?: string; skipped?: boolean; error?: string }>;
   openLocalFolder?: (rootDir: string) => Promise<boolean>;
   getMachineIdentity?: () => Promise<MachineIdentity>;
+  loadSettingsSync?: () => Record<string, string>;
+  saveSettings?: (payload: Record<string, string>) => void;
+  saveSettingsSync?: (payload: Record<string, string>) => boolean;
 }
 
 interface MachineIdentity {

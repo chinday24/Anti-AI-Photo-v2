@@ -16,6 +16,9 @@ const desktopApi = {
   writeLocalImage: (payload) => ipcRenderer.invoke('desktop:write-local-image', payload),
   openLocalFolder: (rootDir) => ipcRenderer.invoke('desktop:open-local-folder', rootDir),
   getMachineIdentity: () => ipcRenderer.invoke('desktop:get-machine-id'),
+  loadSettingsSync: () => ipcRenderer.sendSync('desktop:settings-load-sync'),
+  saveSettings: (payload) => ipcRenderer.send('desktop:settings-save', payload),
+  saveSettingsSync: (payload) => ipcRenderer.sendSync('desktop:settings-save-sync', payload),
 };
 
 contextBridge.exposeInMainWorld('antiAiDesktop', desktopApi);

@@ -1,15 +1,12 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Check,
   ClipboardPaste,
-  Columns2,
-  Copy,
-  Download,
-  Maximize2,
-  Minimize2,
+  Maximize,
   ShieldCheck,
   Stamp,
   Upload,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import type {
   DetectedFaceZone,
@@ -19,7 +16,6 @@ import type {
 } from '../types/studio';
 import { ANTI_AI_LEVEL_CONFIG } from '../data/presets';
 import {
-  buildExportFileName,
   computeResizeDimensions,
   exportPhotoBlob,
   formatBytes,
@@ -32,37 +28,34 @@ interface CanvasStageProps {
   photo: PhotoItem | null;
   watermark: WatermarkConfig;
   protection: ProtectionConfig;
-  copiedFeedback: boolean;
   showFaceGuide: boolean;
-  onChangeWatermark: (patch: Partial<WatermarkConfig>) => void;
   onAddFiles: (files: FileList | File[]) => void;
   onPasteClick: () => void;
-  onCopyImage: () => void;
   onNotify: (message: string, kind?: 'info' | 'success' | 'warn') => void;
 }
+
+// Preview zoom steps (1 = 100% of the rendered preview)
+const ZOOM_STEPS = [0.1, 0.15, 0.25, 0.33, 0.5, 0.67, 0.75, 1, 1.25, 1.5, 2, 3, 4, 6, 8];
+const MIN_ZOOM = ZOOM_STEPS[0];
+const MAX_ZOOM = ZOOM_STEPS[ZOOM_STEPS.length - 1];
 
 export function CanvasStage({
   photo,
   watermark,
   protection,
-  copiedFeedback,
   showFaceGuide,
-  onChangeWatermark,
   onAddFiles,
   onPasteClick,
-  onCopyImage,
   onNotify,
 }: CanvasStageProps) {
   const afterCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const beforeCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const compareContainerRef = useRef<HTMLDivElement | null>(null);
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const panRef = useRef<{ x: number; y: number; left: number; top: number } | null>(null);
 
-  const [compareMode, setCompareMode] = useState(false);
-  const [splitPos, setSplitPos] = useState(50);
-  const [isDraggingSplit, setIsDraggingSplit] = useState(false);
-  const [isDraggingFace, setIsDraggingFace] = useState(false);
-  const [zoomFull, setZoomFull] = useState(false);
+  // null = fit to frame, number = explicit zoom factor
+  const [zoom, setZoom] = useState<number | null>(null);
+  const [isPanning, setIsPanning] = useState(false);
   const [rendering, setRendering] = useState(false);
   const [estimatedBytes, setEstimatedBytes] = useState<number | null>(null);
   const [renderedSize, setRenderedSize] = useState<{ w: number; h: number }>({
@@ -70,6 +63,11 @@ export function CanvasStage({
     h: 0,
   });
   const [detectedFaces, setDetectedFaces] = useState<DetectedFaceZone[]>([]);
+
+  // Back to "fit" whenever another photo is selected
+  useEffect(() => {
+    setZoom(null);
+  }, [photo?.id]);
 
   // Render live protected canvas whenever photo/config changes
   useEffect(() => {
@@ -101,21 +99,10 @@ export function CanvasStage({
         if (!cancelled) setRendering(false);
       });
 
-    if (compareMode && beforeCanvasRef.current) {
-      renderProtectedCanvas(beforeCanvasRef.current, photo.src, {
-        watermark,
-        protection,
-        photoCode: originalCode,
-        targetMaxEdge: previewMaxEdge,
-        skipWatermark: true,
-        photoEdit: photo.edit,
-      }).catch(() => {});
-    }
-
     return () => {
       cancelled = true;
     };
-  }, [photo, watermark, protection, compareMode]);
+  }, [photo, watermark, protection]);
 
   const [exportedSize, setExportedSize] = useState<{ w: number; h: number } | null>(null);
 
@@ -143,65 +130,61 @@ export function CanvasStage({
     };
   }, [photo, watermark, protection]);
 
-  // Split slider pointer dragging
+  // Current effective scale (also when in "fit" mode)
+  const getCurrentScale = useCallback((): number => {
+    if (zoom !== null) return zoom;
+    const canvas = afterCanvasRef.current;
+    if (!canvas || renderedSize.w <= 0) return 1;
+    return canvas.clientWidth / renderedSize.w || 1;
+  }, [zoom, renderedSize.w]);
+
+  const zoomIn = useCallback(() => {
+    const current = getCurrentScale();
+    const next = ZOOM_STEPS.find((s) => s > current + 0.001) ?? MAX_ZOOM;
+    setZoom(next);
+  }, [getCurrentScale]);
+
+  const zoomOut = useCallback(() => {
+    const current = getCurrentScale();
+    const prev = [...ZOOM_STEPS].reverse().find((s) => s < current - 0.001) ?? MIN_ZOOM;
+    setZoom(prev);
+  }, [getCurrentScale]);
+
+  // Ctrl + mouse wheel zoom inside the preview
   useEffect(() => {
-    if (!isDraggingSplit) return;
-    const handleMove = (e: PointerEvent) => {
-      if (!compareContainerRef.current) return;
-      const rect = compareContainerRef.current.getBoundingClientRect();
-      const pct = ((e.clientX - rect.left) / rect.width) * 100;
-      setSplitPos(Math.max(5, Math.min(95, pct)));
+    const el = viewportRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      if (e.deltaY < 0) zoomIn();
+      else zoomOut();
     };
-    const handleUp = () => setIsDraggingSplit(false);
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [zoomIn, zoomOut, photo]);
+
+  // Drag to pan when zoomed in
+  useEffect(() => {
+    if (!isPanning) return;
+    const handleMove = (e: PointerEvent) => {
+      const el = viewportRef.current;
+      const start = panRef.current;
+      if (!el || !start) return;
+      el.scrollLeft = start.left - (e.clientX - start.x);
+      el.scrollTop = start.top - (e.clientY - start.y);
+    };
+    const handleUp = () => {
+      panRef.current = null;
+      setIsPanning(false);
+    };
     window.addEventListener('pointermove', handleMove);
     window.addEventListener('pointerup', handleUp);
     return () => {
       window.removeEventListener('pointermove', handleMove);
       window.removeEventListener('pointerup', handleUp);
     };
-  }, [isDraggingSplit]);
-
-  // Drag handler for live face safe-zone oval guide
-  useEffect(() => {
-    if (!isDraggingFace) return;
-    const handleMove = (e: PointerEvent) => {
-      const container = compareContainerRef.current;
-      if (!container) return;
-      const rect = container.getBoundingClientRect();
-      const nx = Math.max(0.1, Math.min(0.9, (e.clientX - rect.left) / rect.width));
-      const ny = Math.max(0.1, Math.min(0.9, (e.clientY - rect.top) / rect.height));
-      onChangeWatermark({
-        avoidFaceX: Number(nx.toFixed(2)),
-        avoidFaceY: Number(ny.toFixed(2)),
-        avoidFacePreset: 'custom',
-      });
-    };
-    const handleUp = () => setIsDraggingFace(false);
-    window.addEventListener('pointermove', handleMove);
-    window.addEventListener('pointerup', handleUp);
-    return () => {
-      window.removeEventListener('pointermove', handleMove);
-      window.removeEventListener('pointerup', handleUp);
-    };
-  }, [isDraggingFace, onChangeWatermark]);
-
-  const handleDownloadSingle = async () => {
-    if (!photo) return;
-    try {
-      const { blob, ext } = await exportPhotoBlob(photo, watermark, protection);
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = buildExportFileName(photo, ext);
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-      onNotify(`Đã tải ${photo.code} (${formatBytes(blob.size)}) đã xoá EXIF.`, 'success');
-    } catch {
-      onNotify('Không thể xuất ảnh này, vui lòng thử lại.', 'warn');
-    }
-  };
+  }, [isPanning]);
 
   if (!photo) {
     return (
@@ -262,10 +245,12 @@ export function CanvasStage({
   );
   const displayW = exportedSize?.w || computedDims.width;
   const displayH = exportedSize?.h || computedDims.height;
+  const isZoomed = zoom !== null;
+  const zoomLabel = isZoomed ? `${Math.round(zoom * 100)}%` : 'Vừa khung';
 
   return (
     <main className="flex-1 flex flex-col min-w-0 bg-[#0B0B0C] overflow-hidden">
-      {/* Stage toolbar */}
+      {/* Stage toolbar: view-only + zoom */}
       <div className="flex flex-wrap items-center justify-between gap-3 px-4 lg:px-6 py-3 border-b border-white/[0.08] bg-[#101012]">
         <div className="flex items-center gap-2 text-xs text-[#A1A1AA] min-w-0">
           <span className="font-semibold text-[#F4F3EF] shrink-0">
@@ -295,77 +280,71 @@ export function CanvasStage({
           )}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1 p-1 rounded-lg bg-[#09090B] border border-white/[0.08]">
           <button
             type="button"
-            onClick={() => setCompareMode((v) => !v)}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
-              compareMode
-                ? 'bg-[#E5A93B] text-[#0B0B0C]'
-                : 'bg-[#1C1C20] text-[#E4E4E7] hover:bg-[#26262C]'
+            onClick={zoomOut}
+            title="Thu nhỏ (Ctrl + lăn chuột xuống)"
+            aria-label="Thu nhỏ"
+            className="w-7 h-7 rounded-md text-[#E4E4E7] hover:bg-white/[0.08] flex items-center justify-center cursor-pointer"
+          >
+            <ZoomOut className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setZoom(1)}
+            title="Xem 100%"
+            className="min-w-[72px] h-7 px-2 rounded-md text-[11px] font-mono tabular-nums text-[#F4F3EF] hover:bg-white/[0.08] cursor-pointer"
+          >
+            {zoomLabel}
+          </button>
+          <button
+            type="button"
+            onClick={zoomIn}
+            title="Phóng to (Ctrl + lăn chuột lên)"
+            aria-label="Phóng to"
+            className="w-7 h-7 rounded-md text-[#E4E4E7] hover:bg-white/[0.08] flex items-center justify-center cursor-pointer"
+          >
+            <ZoomIn className="w-4 h-4" />
+          </button>
+          <span className="w-px h-4 bg-white/[0.1] mx-0.5" aria-hidden="true" />
+          <button
+            type="button"
+            onClick={() => setZoom(null)}
+            title="Vừa khung"
+            aria-label="Vừa khung"
+            className={`w-7 h-7 rounded-md flex items-center justify-center cursor-pointer ${
+              isZoomed
+                ? 'text-[#E4E4E7] hover:bg-white/[0.08]'
+                : 'bg-[#E5A93B]/15 text-[#E5A93B]'
             }`}
           >
-            <Columns2 className="w-3.5 h-3.5" />
-            <span>So sánh gốc</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setZoomFull((v) => !v)}
-            title={zoomFull ? 'Thu vừa khung' : 'Phóng to kiểm tra dấu'}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-[#1C1C20] text-[#E4E4E7] hover:bg-[#26262C] text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
-          >
-            {zoomFull ? (
-              <Minimize2 className="w-3.5 h-3.5" />
-            ) : (
-              <Maximize2 className="w-3.5 h-3.5" />
-            )}
-            <span className="hidden sm:inline">
-              {zoomFull ? 'Vừa khung' : 'Phóng 1:1'}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={onPasteClick}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#1C1C20] text-[#E4E4E7] hover:bg-[#26262C] text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
-          >
-            <ClipboardPaste className="w-3.5 h-3.5 text-[#E5A93B]" />
-            <span>Dán (Ctrl+V)</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={onCopyImage}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-              copiedFeedback
-                ? 'bg-[#22C55E] text-[#052E16]'
-                : 'bg-[#E5A93B] hover:bg-[#F0B84F] text-[#0B0B0C]'
-            }`}
-          >
-            {copiedFeedback ? (
-              <Check className="w-3.5 h-3.5 stroke-[2.5]" />
-            ) : (
-              <Copy className="w-3.5 h-3.5" />
-            )}
-            <span>{copiedFeedback ? 'Đã chép ảnh!' : 'Chép gửi khách'}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={handleDownloadSingle}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#2A2A30] text-[#F4F3EF] hover:bg-[#34343C] text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>Tải về</span>
+            <Maximize className="w-3.5 h-3.5" />
           </button>
         </div>
       </div>
 
       {/* Canvas Viewport */}
       <div
-        className={`flex-1 relative flex items-center justify-center p-4 lg:p-8 studio-scroll ${
-          zoomFull ? 'overflow-auto items-start justify-start' : 'overflow-hidden'
+        ref={viewportRef}
+        onPointerDown={(e) => {
+          if (!isZoomed || e.button !== 0) return;
+          const el = viewportRef.current;
+          if (!el) return;
+          e.preventDefault();
+          panRef.current = {
+            x: e.clientX,
+            y: e.clientY,
+            left: el.scrollLeft,
+            top: el.scrollTop,
+          };
+          setIsPanning(true);
+        }}
+        onDoubleClick={() => setZoom((z) => (z === null ? 1 : null))}
+        className={`flex-1 relative flex p-4 lg:p-8 studio-scroll ${
+          isZoomed
+            ? `overflow-auto ${isPanning ? 'cursor-grabbing' : 'cursor-grab'}`
+            : 'overflow-hidden items-center justify-center cursor-zoom-in'
         }`}
         style={{
           backgroundImage:
@@ -374,71 +353,39 @@ export function CanvasStage({
         }}
       >
         <div
-          ref={compareContainerRef}
           onContextMenu={(e) => {
             if (protection.blockRightClick) {
               e.preventDefault();
               onNotify('Chế độ chống lưu chuột phải đang bật.', 'info');
             }
           }}
-          className={`relative select-none protected-media shadow-2xl shadow-black/60 rounded overflow-hidden ${
-            zoomFull ? 'max-w-none' : 'max-w-full max-h-full'
+          className={`relative select-none protected-media shadow-2xl shadow-black/60 rounded overflow-hidden shrink-0 ${
+            isZoomed ? 'm-auto' : 'max-w-full max-h-full'
           }`}
           style={{
             opacity: rendering ? 0.92 : 1,
             transition: 'opacity 140ms ease',
           }}
         >
-          {/* Protected Watermarked Canvas */}
+          {/* Protected Watermarked Canvas (view only) */}
           <canvas
             ref={afterCanvasRef}
+            draggable={false}
             className={`block ${
-              zoomFull
-                ? 'w-auto h-auto max-w-none'
-                : 'max-w-full max-h-[calc(100vh-220px)] w-auto h-auto'
+              isZoomed ? 'max-w-none' : 'max-w-full max-h-[calc(100vh-220px)] w-auto h-auto'
             }`}
+            style={
+              isZoomed && renderedSize.w > 0
+                ? {
+                    width: `${Math.round(renderedSize.w * zoom)}px`,
+                    height: `${Math.round(renderedSize.h * zoom)}px`,
+                  }
+                : undefined
+            }
           />
 
-          {/* Before (Original) overlay when compareMode active */}
-          {compareMode && (
-            <>
-              <div
-                className="absolute inset-0 overflow-hidden pointer-events-none"
-                style={{
-                  clipPath: `inset(0 ${100 - splitPos}% 0 0)`,
-                }}
-              >
-                <canvas
-                  ref={beforeCanvasRef}
-                  className="block w-full h-full object-contain"
-                />
-              </div>
-
-              {/* Labels */}
-              <div className="pointer-events-none absolute top-3 left-3 px-2 py-1 rounded bg-black/70 text-[11px] font-medium text-[#F4F3EF]">
-                Ảnh gốc
-              </div>
-              <div className="pointer-events-none absolute top-3 right-3 px-2 py-1 rounded bg-black/70 text-[11px] font-medium text-[#E5A93B]">
-                Đã bảo vệ
-              </div>
-
-              {/* Draggable divider */}
-              <div
-                onPointerDown={(e) => {
-                  e.preventDefault();
-                  setIsDraggingSplit(true);
-                }}
-                style={{ left: `${splitPos}%` }}
-                className="absolute inset-y-0 w-0.5 bg-[#E5A93B] cursor-ew-resize z-20"
-              >
-                <div className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-8 h-8 rounded-full bg-[#E5A93B] text-[#0B0B0C] shadow-lg flex items-center justify-center font-bold text-xs">
-                  ↔
-                </div>
-              </div>
-            </>
-          )}
-          {/* Interactive face safe-zone guides (editor-only, never exported) */}
-          {watermark.avoidFaceEnabled && showFaceGuide && !compareMode && (
+          {/* Face safe-zone guides (display only, never exported) */}
+          {watermark.avoidFaceEnabled && showFaceGuide && (
             watermark.avoidFaceAutoDetect !== false && detectedFaces.length > 0 ? (
               <>
                 {detectedFaces.map((face, idx) => (
@@ -464,12 +411,6 @@ export function CanvasStage({
             ) : watermark.avoidFaceAutoDetect === false ||
               watermark.avoidFaceFallbackManual ? (
               <div
-                onPointerDown={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  setIsDraggingFace(true);
-                }}
-                title="Kéo để căn vùng khuôn mặt (không in ra ảnh xuất)"
                 style={{
                   left: `${(watermark.avoidFaceX ?? 0.5) * 100}%`,
                   top: `${(watermark.avoidFaceY ?? 0.42) * 100}%`,
@@ -477,12 +418,10 @@ export function CanvasStage({
                   height: `${(watermark.avoidFaceRadiusY ?? 0.14) * 200}%`,
                   transform: 'translate(-50%, -50%)',
                 }}
-                className={`absolute rounded-full border-2 border-dashed border-[#E5A93B]/90 bg-[#E5A93B]/10 z-20 flex items-end justify-center pb-1.5 select-none ${
-                  isDraggingFace ? 'cursor-grabbing' : 'cursor-grab'
-                }`}
+                className="absolute rounded-full border-2 border-dashed border-[#E5A93B]/90 bg-[#E5A93B]/10 z-20 flex items-end justify-center pb-1.5 pointer-events-none select-none"
               >
-                <span className="px-1.5 py-0.5 rounded bg-black/75 text-[10px] font-medium text-[#F5E6C4] whitespace-nowrap pointer-events-none">
-                  Né mặt (kéo chỉnh)
+                <span className="px-1.5 py-0.5 rounded bg-black/75 text-[10px] font-medium text-[#F5E6C4] whitespace-nowrap">
+                  Vùng né mặt
                 </span>
               </div>
             ) : null
@@ -490,7 +429,7 @@ export function CanvasStage({
         </div>
       </div>
 
-      {/* Quiet bottom workflow hint */}
+      {/* Quiet bottom info bar */}
       <div className="px-4 lg:px-6 py-2.5 border-t border-white/[0.08] bg-[#101012] flex flex-wrap items-center justify-between gap-2 text-xs text-[#A1A1AA]">
         <div className="flex items-center gap-2">
           <ShieldCheck className="w-3.5 h-3.5 text-[#E5A93B] shrink-0" />
@@ -499,14 +438,12 @@ export function CanvasStage({
             <strong className="text-[#F4F3EF]">
               {ANTI_AI_LEVEL_CONFIG[protection.antiAiLevel].label}
             </strong>{' '}
-            · EXIF đã xoá ·{' '}
-            <strong className="text-[#F4F3EF] font-mono">Ctrl+V</strong> dán ·{' '}
-            <strong className="text-[#F4F3EF] font-mono">Ctrl+C</strong> chép gửi khách
+            · <strong className="text-[#F4F3EF] font-mono">Ctrl + lăn chuột</strong> phóng to/thu nhỏ ·
+            nháy đúp để chuyển 100% / vừa khung · kéo để di chuyển khi phóng to
           </span>
         </div>
         <div className="font-mono text-[11px] tabular-nums text-[#71717A]">
-          {renderedSize.w}×{renderedSize.h} · Góc {watermark.angle}° · Mờ{' '}
-          {Math.round(watermark.opacity * 100)}%
+          {renderedSize.w}×{renderedSize.h} · {zoomLabel}
         </div>
       </div>
     </main>
