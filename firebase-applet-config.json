@@ -1,12 +1,13 @@
 {
-  "projectId": "charged-axiom-m4flp",
-  "appId": "1:89615682234:web:eab82677bc5a13dc061083",
-  "apiKey": "AIzaSyAYdYuKHYs1MAg1KpakJqQ9ahfSHekMJRw",
-  "authDomain": "charged-axiom-m4flp.firebaseapp.com",
-  "firestoreDatabaseId": "ai-studio-remixremixlogoch-5781f2ea-f7fe-4445-bbb7-6b539f2c30c2",
-  "storageBucket": "charged-axiom-m4flp.firebasestorage.app",
-  "messagingSenderId": "89615682234",
+  "projectId": "gen-lang-client-0253106927",
+  "appId": "1:640422812802:web:ef3f2442e2fa8ab828a89b",
+  "apiKey": "AIzaSyDEGp_z0Yja_TDtl90imXUFrvJyKvkMUfo",
+  "authDomain": "gen-lang-client-0253106927.firebaseapp.com",
+  "firestoreDatabaseId": "ai-studio-remixlogochinh-16427f78-3d2a-4787-a41d-e51a50de8249",
+  "storageBucket": "gen-lang-client-0253106927.firebasestorage.app",
+  "messagingSenderId": "640422812802",
   "measurementId": "",
   "oAuthClientId": "89615682234-cqsac1o0pa9n8mthr883li4ar6a11f5s.apps.googleusercontent.com",
+  "oAuthProjectId": "charged-axiom-m4flp",
   "recaptchaSiteKey": ""
 }
