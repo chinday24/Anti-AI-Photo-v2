@@ -33,7 +33,7 @@ interface AntiAiDesktopBridge {
   }) => Promise<{ ok: boolean; writtenPath?: string; skipped?: boolean; error?: string }>;
   openLocalFolder?: (rootDir: string) => Promise<boolean>;
   getMachineIdentity?: () => Promise<MachineIdentity>;
-  googleOAuthSignIn?: (options: { clientId: string; forceConsent?: boolean; loginHint?: string }) => Promise<{ accessToken: string; expiresIn: number }>;
+  googleOAuthSignIn?: (options: { clientId: string; forceConsent?: boolean; forceAccountPicker?: boolean; loginHint?: string }) => Promise<{ accessToken: string; expiresIn: number }>;
   googleOAuthRefresh?: (options: { clientId: string }) => Promise<{ accessToken: string; expiresIn: number } | null>;
   googleOAuthSignOut?: () => Promise<boolean>;
 }
