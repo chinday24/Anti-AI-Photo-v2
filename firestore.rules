@@ -1,0 +1,346 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Global Safety Net (Default Deny)
+    // ===============================================================
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ===============================================================
+    // Hardened Global Primitives
+    // ===============================================================
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidLicenseKeyId(keyId) {
+      return keyId is string
+        && keyId.size() >= 6
+        && keyId.size() <= 40
+        && keyId.matches('^[A-Z0-9_\\-]+$');
+    }
+
+    function isValidMachineId(machineId) {
+      return machineId is string
+        && machineId.size() >= 8
+        && machineId.size() <= 64
+        && machineId.matches('^[A-Z0-9_\\-]+$');
+    }
+
+    function isSuperAdmin() {
+      return isVerifiedUser()
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() in [
+          'chinhmanh29@gmail.com',
+          'baebechinh@gmail.com'
+        ];
+    }
+
+    function isAdmin() {
+      return isSuperAdmin()
+        || (
+          isVerifiedUser()
+          && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+        );
+    }
+
+    // ===============================================================
+    // Validation Blueprints
+    // ===============================================================
+    function isValidAdminUser(data) {
+      return data.keys().hasAll(['email', 'role', 'addedBy', 'createdAt'])
+        && data.keys().hasOnly(['email', 'role', 'addedBy', 'createdAt'])
+        && data.email is string
+        && data.email.size() >= 3
+        && data.email.size() <= 160
+        && data.email.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$')
+        && data.role is string
+        && data.role in ['superadmin', 'admin']
+        && data.addedBy is string
+        && isValidId(data.addedBy)
+        && data.addedBy == request.auth.uid
+        && data.createdAt is timestamp;
+    }
+
+    function isValidDeviceList(devices, maxDevices) {
+      return devices is list
+        && devices.size() <= maxDevices
+        && (
+          devices.size() == 0
+          || (
+            devices[0] is string
+            && devices[0].size() >= 8
+            && devices[0].size() <= 80
+            && devices[0].matches('^[a-zA-Z0-9_\\-]+$')
+          )
+        );
+    }
+
+    function isValidLicenseKey(data, keyId) {
+      return data.keys().hasAll([
+          'key',
+          'label',
+          'status',
+          'isLifetime',
+          'expiresAt',
+          'durationDays',
+          'maxDevices',
+          'boundDevices',
+          'activatedAt',
+          'lastUsedAt',
+          'createdBy',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'key',
+          'label',
+          'status',
+          'isLifetime',
+          'expiresAt',
+          'durationDays',
+          'maxDevices',
+          'boundDevices',
+          'activatedAt',
+          'lastUsedAt',
+          'createdBy',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.key is string
+        && isValidLicenseKeyId(data.key)
+        && data.key == keyId
+        && data.label is string
+        && data.label.size() <= 120
+        && data.status is string
+        && data.status in ['active', 'revoked']
+        && data.isLifetime is bool
+        && (
+          (data.isLifetime == true && data.expiresAt == null)
+          || (data.isLifetime == false && data.expiresAt is timestamp)
+        )
+        && data.durationDays is int
+        && data.durationDays >= 0
+        && data.durationDays <= 36500
+        && data.maxDevices is int
+        && data.maxDevices >= 1
+        && data.maxDevices <= 20
+        && isValidDeviceList(data.boundDevices, data.maxDevices)
+        && (data.activatedAt == null || data.activatedAt is timestamp)
+        && (data.lastUsedAt == null || data.lastUsedAt is timestamp)
+        && data.createdBy is string
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isLicenseCurrentlyUsable(data) {
+      return data.status == 'active'
+        && (data.isLifetime == true || data.expiresAt > request.time);
+    }
+
+    function isValidDeviceBindAction(inc, ext) {
+      return isLicenseCurrentlyUsable(ext)
+        && inc.diff(ext).affectedKeys().hasOnly([
+          'boundDevices',
+          'activatedAt',
+          'lastUsedAt',
+          'updatedAt'
+        ])
+        && inc.boundDevices.size() >= ext.boundDevices.size()
+        && inc.boundDevices.size() <= ext.boundDevices.size() + 1
+        && inc.boundDevices.size() <= ext.maxDevices
+        && inc.boundDevices.hasAll(ext.boundDevices)
+        && (
+          (ext.activatedAt == null && inc.activatedAt == request.time)
+          || (ext.activatedAt != null && inc.activatedAt == ext.activatedAt)
+        )
+        && inc.lastUsedAt == request.time
+        && inc.updatedAt == request.time;
+    }
+
+    function isValidTrialRecord(data, machineId) {
+      return data.keys().hasAll([
+          'machineId',
+          'cpuLabel',
+          'source',
+          'startedAt',
+          'expiresAt',
+          'lastSeenAt',
+          'blocked',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'machineId',
+          'cpuLabel',
+          'source',
+          'startedAt',
+          'expiresAt',
+          'lastSeenAt',
+          'blocked',
+          'updatedAt'
+        ])
+        && data.machineId is string
+        && isValidMachineId(data.machineId)
+        && data.machineId == machineId
+        && data.cpuLabel is string
+        && data.cpuLabel.size() <= 120
+        && data.source is string
+        && data.source in ['hardware_cpu', 'browser_fallback']
+        && data.startedAt is timestamp
+        && data.expiresAt is timestamp
+        && data.lastSeenAt is timestamp
+        && data.blocked is bool
+        && data.updatedAt is timestamp;
+    }
+
+    // ===============================================================
+    // /admins/{uid} — Role-Based Access Control List
+    // ===============================================================
+    match /admins/{uid} {
+      allow get: if isValidId(uid)
+        && isVerifiedUser()
+        && (uid == request.auth.uid || isAdmin());
+
+      allow list: if isAdmin();
+
+      allow create: if isVerifiedUser()
+        && isValidId(uid)
+        && isValidAdminUser(incoming())
+        && incoming().createdAt == request.time
+        && isSuperAdmin();
+
+      allow update: if false;
+
+      allow delete: if isValidId(uid) && isSuperAdmin();
+    }
+
+    // ===============================================================
+    // /licenses/{keyId} — License Keys (No PII stored)
+    // ===============================================================
+    match /licenses/{keyId} {
+      // Exact-key lookup allows desktop/web app to verify a key the user already possesses.
+      // Collection enumeration (list) is strictly restricted to admins.
+      allow get: if isValidLicenseKeyId(keyId);
+
+      allow list: if isAdmin();
+
+      allow create: if isVerifiedUser()
+        && isValidLicenseKeyId(keyId)
+        && isValidLicenseKey(incoming(), keyId)
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+
+      allow update: if isValidLicenseKeyId(keyId)
+        && isValidLicenseKey(incoming(), keyId)
+        && incoming().key == existing().key
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isVerifiedUser()
+            && isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'label',
+              'status',
+              'isLifetime',
+              'expiresAt',
+              'durationDays',
+              'maxDevices',
+              'boundDevices',
+              'updatedAt'
+            ])
+          )
+          || isValidDeviceBindAction(incoming(), existing())
+        );
+
+      allow delete: if isValidLicenseKeyId(keyId)
+        && isVerifiedUser()
+        && isAdmin();
+    }
+
+    // ===============================================================
+    // /trials/{machineId} — 1-Hour Per-Machine Trial (CPU Hardware ID)
+    // ===============================================================
+    match /trials/{machineId} {
+      // Exact machineId lookup only; listing all machines is strictly restricted to admins.
+      allow get: if isValidMachineId(machineId);
+
+      allow list: if isAdmin();
+
+      // Non-admin clients can only register a fresh 1-hour trial anchored to server request.time.
+      allow create: if isValidMachineId(machineId)
+        && isValidTrialRecord(incoming(), machineId)
+        && incoming().updatedAt == request.time
+        && (
+          (isVerifiedUser() && isAdmin())
+          || (
+            incoming().startedAt == request.time
+            && incoming().lastSeenAt == request.time
+            && incoming().blocked == false
+            && incoming().expiresAt >= request.time + duration.value(55, 'm')
+            && incoming().expiresAt <= request.time + duration.value(65, 'm')
+          )
+        );
+
+      // Non-admin clients can only heartbeat lastSeenAt/cpuLabel and cannot extend expiresAt or unblock.
+      allow update: if isValidMachineId(machineId)
+        && isValidTrialRecord(incoming(), machineId)
+        && incoming().machineId == existing().machineId
+        && incoming().startedAt == existing().startedAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isVerifiedUser()
+            && isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'cpuLabel',
+              'expiresAt',
+              'blocked',
+              'updatedAt'
+            ])
+          )
+          || (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'cpuLabel',
+              'lastSeenAt',
+              'updatedAt'
+            ])
+            && incoming().lastSeenAt == request.time
+            && incoming().expiresAt == existing().expiresAt
+            && incoming().blocked == existing().blocked
+          )
+        );
+
+      allow delete: if isValidMachineId(machineId)
+        && isVerifiedUser()
+        && isAdmin();
+    }
+  }
+}

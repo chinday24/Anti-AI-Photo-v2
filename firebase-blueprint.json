@@ -1,0 +1,192 @@
+{
+  "entities": {
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized administrator account able to manage license keys.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160,
+          "description": "Verified Google account email address of the admin."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["superadmin", "admin"],
+          "description": "Privilege level within the license control panel."
+        },
+        "addedBy": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the superadmin who added this admin."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when admin access was granted."
+        }
+      },
+      "required": ["email", "role", "addedBy", "createdAt"]
+    },
+    "LicenseKey": {
+      "title": "LicenseKey",
+      "description": "Software license key document controlling app activation, expiration, and device bindings. Contains no PII.",
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 40,
+          "pattern": "^[A-Z0-9_\\-]+$",
+          "description": "Uppercase license key code matching the Firestore document ID."
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Short non-PII note or package tag for admin organization."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "revoked"],
+          "description": "Whether the license key is active or revoked by an admin."
+        },
+        "isLifetime": {
+          "type": "boolean",
+          "description": "When true, the license key does not expire."
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Expiration timestamp (null when isLifetime is true)."
+        },
+        "durationDays": {
+          "type": "integer",
+          "description": "Reference duration in days (0 for lifetime)."
+        },
+        "maxDevices": {
+          "type": "integer",
+          "description": "Maximum number of device tokens allowed to bind this key (1-20)."
+        },
+        "boundDevices": {
+          "type": "array",
+          "description": "Bounded list of anonymous random device tokens currently bound to this key."
+        },
+        "activatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the first device activation (null before activation)."
+        },
+        "lastUsedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest key check or activation (null before use)."
+        },
+        "createdBy": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the administrator who created this key."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last update."
+        }
+      },
+      "required": [
+        "key",
+        "label",
+        "status",
+        "isLifetime",
+        "expiresAt",
+        "durationDays",
+        "maxDevices",
+        "boundDevices",
+        "activatedAt",
+        "lastUsedAt",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TrialMachine": {
+      "title": "TrialMachine",
+      "description": "Per-machine 1-hour free trial record keyed by hardware CPU hash ID. Contains no PII.",
+      "type": "object",
+      "properties": {
+        "machineId": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 64,
+          "pattern": "^[A-Z0-9_\\-]+$",
+          "description": "Normalized hardware CPU identifier (CPU-XXXX-XXXX-XXXX-XXXX or WEB-XXXX-XXXX-XXXX-XXXX)."
+        },
+        "cpuLabel": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Short non-PII processor model label for admin diagnostics."
+        },
+        "source": {
+          "type": "string",
+          "enum": ["hardware_cpu", "browser_fallback"],
+          "description": "Whether the machine identifier came from physical CPU hardware (Electron) or browser fallback."
+        },
+        "startedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable server timestamp when the machine first started its trial."
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-validated expiration timestamp (1 hour after startedAt unless extended by an admin)."
+        },
+        "lastSeenAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest app check-in."
+        },
+        "blocked": {
+          "type": "boolean",
+          "description": "When true, trial output is blocked until a valid license key is entered."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last update."
+        }
+      },
+      "required": [
+        "machineId",
+        "cpuLabel",
+        "source",
+        "startedAt",
+        "expiresAt",
+        "lastSeenAt",
+        "blocked",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/admins/{uid}": {
+      "schema": { "$ref": "AdminUser" },
+      "description": "Role-based access control list for license administrators."
+    },
+    "/licenses/{keyId}": {
+      "schema": { "$ref": "LicenseKey" },
+      "description": "License keys keyed by exact uppercase license code so non-admins can only look up a key they possess."
+    },
+    "/trials/{machineId}": {
+      "schema": { "$ref": "TrialMachine" },
+      "description": "Per-machine 1-hour free trial records keyed by hardware CPU ID so clearing local storage cannot reset expired trials."
+    }
+  }
+}

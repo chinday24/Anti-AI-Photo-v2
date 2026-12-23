@@ -1,0 +1,35 @@
+appId: com.chinh.antiaiphoto
+productName: Anti AI Photo
+copyright: "Copyright © 2026 Chinh"
+directories:
+  output: release
+files:
+  - dist/**/*
+  - "!dist/admin.html"
+  - "!dist/assets/admin*"
+  - electron/**/*
+  - package.json
+asar: true
+compression: maximum
+publish: null
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+  requestedExecutionLevel: asInvoker
+  artifactName: Anti-AI-Photo-${version}-${arch}.${ext}
+nsis:
+  artifactName: Anti-AI-Photo-${version}-${arch}-nsis.${ext}
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Anti AI Photo
+  perMachine: false
+  deleteAppDataOnUninstall: false
+portable:
+  artifactName: Anti-AI-Photo-Portable-${version}-${arch}.${ext}

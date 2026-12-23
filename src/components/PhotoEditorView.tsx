@@ -1,0 +1,1856 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowRight,
+  Bandage,
+  Check,
+  CloudUpload,
+  CopyCheck,
+  Crop,
+  Droplet,
+  Eye,
+  FlipHorizontal2,
+  FolderArchive,
+  HardDriveDownload,
+  Plus,
+  Redo2,
+  RotateCcw,
+  RotateCw,
+  Scissors,
+  SlidersHorizontal,
+  Sparkles,
+  Trash2,
+  Undo2,
+  Upload,
+  Wand2,
+} from 'lucide-react';
+import { detectFacesFromDrawable } from '../services/faceDetector';
+import type {
+  ColorAdjustments,
+  DetectedFaceZone,
+  PhotoCropRect,
+  PhotoEditConfig,
+  PhotoItem,
+  RetouchBrushTool,
+  RetouchStroke,
+} from '../types/studio';
+import {
+  autoAnalyzePhotoColor,
+  autoDetectPhotoBorderCrop,
+  autoDetectPhotoSpots,
+  renderEditedToCanvas,
+} from '../utils/photoEditEngine';
+import {
+  applyAspectRatioToCrop,
+  clampCropRect,
+  clonePhotoEdit,
+  COLOR_PRESETS,
+  CROP_ASPECT_PRESETS,
+  DEFAULT_COLOR_ADJUSTMENTS,
+  DEFAULT_PHOTO_EDIT,
+  FULL_CROP,
+  getEditedOutputDimensions,
+  getOrientedDimensions,
+  hasActivePhotoEdit,
+  isCropModified,
+  LIP_COLOR_SWATCHES,
+} from '../utils/photoEditLogic';
+
+export type EditorTool = 'crop' | 'color' | 'wrinkle' | 'lip' | 'heal';
+
+interface PhotoEditorViewProps {
+  photo: PhotoItem | null;
+  allPhotos: PhotoItem[];
+  includeWatermark: boolean;
+  exportBusy?: boolean;
+  onChangeIncludeWatermark: (value: boolean) => void;
+  onSelectPhoto: (id: string) => void;
+  onToggleSelectExport: (id: string) => void;
+  onSelectAllExport: (selected: boolean) => void;
+  onUpdateEdit: (photoId: string, edit: PhotoEditConfig | undefined) => void;
+  onBatchApplyColor: (color: ColorAdjustments, targetIds: string[]) => void;
+  onBatchAutoTrim: (
+    tolerance: number,
+    marginPct: number,
+    targetIds: string[],
+    onProgress?: (done: number, total: number) => void
+  ) => Promise<void>;
+  onBatchAutoColor: (
+    targetIds: string[],
+    onProgress?: (done: number, total: number) => void
+  ) => Promise<void>;
+  onBatchAutoEnhanceAll: (
+    tolerance: number,
+    marginPct: number,
+    targetIds: string[],
+    onProgress?: (done: number, total: number) => void
+  ) => Promise<void>;
+  onBatchAutoSpots: (
+    sensitivity: number,
+    includeBackdropDust: boolean,
+    targetIds: string[],
+    onProgress?: (done: number, total: number) => void
+  ) => Promise<void>;
+  onBatchAutoWrinkle: (
+    strength: number,
+    tolerance: number,
+    targetIds: string[],
+    onProgress?: (done: number, total: number) => void
+  ) => Promise<void>;
+  onBatchAutoLip: (
+    color: string,
+    opacity: number,
+    gloss: number,
+    targetIds: string[],
+    onProgress?: (done: number, total: number) => void
+  ) => Promise<void>;
+  onOpenLocalSave: () => void;
+  onQuickDownloadZip: () => void;
+  onQuickExportDrive: () => void;
+  onGoToWatermark: () => void;
+  onAddFiles: (files: FileList | File[]) => void;
+  onNotify: (msg: string, kind?: 'info' | 'success' | 'warn') => void;
+}
+
+const PREVIEW_MAX_EDGE = 1200;
+
+const TOOLS: Array<{
+  id: EditorTool;
+  label: string;
+  short: string;
+  hint: string;
+  key: string;
+  icon: typeof Crop;
+}> = [
+  { id: 'crop', label: 'Cắt & Auto-Cut', short: 'Cắt viền', hint: 'C', key: 'c', icon: Crop },
+  { id: 'color', label: 'Chỉnh màu', short: 'Màu sắc', hint: 'M', key: 'm', icon: SlidersHorizontal },
+  { id: 'wrinkle', label: 'Xoá nhăn phông', short: 'Xoá nhăn', hint: 'W', key: 'w', icon: Sparkles },
+  { id: 'lip', label: 'Tô môi tự nhiên', short: 'Tô môi', hint: 'L', key: 'l', icon: Droplet },
+  { id: 'heal', label: 'Xoá vết & mụn', short: 'Xoá vết', hint: 'H', key: 'h', icon: Bandage },
+];
+
+type DragHandle =
+  | 'move'
+  | 'nw'
+  | 'ne'
+  | 'sw'
+  | 'se'
+  | 'n'
+  | 's'
+  | 'w'
+  | 'e';
+
+export function PhotoEditorView({
+  photo,
+  allPhotos,
+  includeWatermark,
+  exportBusy = false,
+  onChangeIncludeWatermark,
+  onSelectPhoto,
+  onToggleSelectExport,
+  onSelectAllExport,
+  onUpdateEdit,
+  onBatchApplyColor,
+  onBatchAutoTrim,
+  onBatchAutoColor,
+  onBatchAutoEnhanceAll,
+  onBatchAutoSpots,
+  onBatchAutoWrinkle,
+  onBatchAutoLip,
+  onOpenLocalSave,
+  onQuickDownloadZip,
+  onQuickExportDrive,
+  onGoToWatermark,
+  onAddFiles,
+  onNotify,
+}: PhotoEditorViewProps) {
+  const [tool, setTool] = useState<EditorTool>('crop');
+  const [showOriginal, setShowOriginal] = useState(false);
+  const [autoTrimTolerance, setAutoTrimTolerance] = useState(28);
+  const [autoTrimMargin, setAutoTrimMargin] = useState(0);
+  const [aspectId, setAspectId] = useState('free');
+  const [autoTrimBusy, setAutoTrimBusy] = useState(false);
+  const [autoColorBusy, setAutoColorBusy] = useState(false);
+  const [autoSpotBusy, setAutoSpotBusy] = useState(false);
+  const [batchProgress, setBatchProgress] = useState<{
+    label: string;
+    done: number;
+    total: number;
+  } | null>(null);
+
+  // Brush & auto retouch settings
+  const [healRadius, setHealRadius] = useState(0.022);
+  const [healStrength, setHealStrength] = useState(0.92);
+  const [autoSpotSensitivity, setAutoSpotSensitivity] = useState(55);
+  const [autoSpotBackdropDust, setAutoSpotBackdropDust] = useState(true);
+  const [wrinkleRadius, setWrinkleRadius] = useState(0.065);
+  const [wrinkleStrength, setWrinkleStrength] = useState(0.76);
+  const [wrinkleTolerance, setWrinkleTolerance] = useState(38);
+  const [lipColor, setLipColor] = useState('#C8233C');
+  const [lipRadius, setLipRadius] = useState(0.018);
+  const [lipOpacity, setLipOpacity] = useState(0.55);
+  const [lipGloss, setLipGloss] = useState(0.28);
+
+  // Undo / Redo per current photo
+  const [undoStack, setUndoStack] = useState<PhotoEditConfig[]>([]);
+  const [redoStack, setRedoStack] = useState<PhotoEditConfig[]>([]);
+  const prevPhotoIdRef = useRef<string | null>(null);
+
+  // Image & canvas state
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const stageWrapRef = useRef<HTMLDivElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const loadedImgRef = useRef<{ src: string; img: HTMLImageElement; faces?: DetectedFaceZone[] } | null>(null);
+  const [imgVersion, setImgVersion] = useState(0);
+  const [canvasRect, setCanvasRect] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
+  const [cursorPos, setCursorPos] = useState<{ x: number; y: number } | null>(null);
+
+  // Live stroke / crop drag refs
+  const activeStrokeRef = useRef<RetouchStroke | null>(null);
+  const [draftStrokeTick, setDraftStrokeTick] = useState(0);
+  const cropDragRef = useRef<{
+    handle: DragHandle;
+    startX: number;
+    startY: number;
+    startCrop: PhotoCropRect;
+  } | null>(null);
+  const [draftCrop, setDraftCrop] = useState<PhotoCropRect | null>(null);
+
+  const selectedIds = useMemo(
+    () => allPhotos.filter((p) => p.selectedForExport).map((p) => p.id),
+    [allPhotos]
+  );
+  const selectedCount = selectedIds.length;
+  const allSelected = allPhotos.length > 0 && selectedCount === allPhotos.length;
+  const batchBusy = batchProgress !== null;
+
+  const currentEdit: PhotoEditConfig = photo?.edit ?? DEFAULT_PHOTO_EDIT;
+  const effectiveCrop = draftCrop ?? currentEdit.crop;
+
+  // Reset undo/redo stack when switching photos
+  useEffect(() => {
+    const id = photo?.id ?? null;
+    if (prevPhotoIdRef.current !== id) {
+      prevPhotoIdRef.current = id;
+      setUndoStack([]);
+      setRedoStack([]);
+      setDraftCrop(null);
+      activeStrokeRef.current = null;
+      setShowOriginal(false);
+      if (photo?.edit?.autoLipColor) setLipColor(photo.edit.autoLipColor);
+      if (photo?.edit?.autoLipOpacity !== undefined) setLipOpacity(photo.edit.autoLipOpacity);
+      if (photo?.edit?.autoLipGloss !== undefined) setLipGloss(photo.edit.autoLipGloss);
+    }
+  }, [photo?.id]);
+
+  // Load image once per photo src (lightweight single decoded Image in memory)
+  useEffect(() => {
+    if (!photo) {
+      loadedImgRef.current = null;
+      setImgVersion((v) => v + 1);
+      return;
+    }
+    if (loadedImgRef.current?.src === photo.src) return;
+    let cancelled = false;
+    const img = new Image();
+    if (!photo.src.startsWith('data:') && !photo.src.startsWith('blob:')) {
+      img.crossOrigin = 'anonymous';
+    }
+    img.decoding = 'async';
+    img.onload = () => {
+      if (cancelled) return;
+      loadedImgRef.current = { src: photo.src, img };
+      setImgVersion((v) => v + 1);
+      // Warm up face zones quietly for auto backdrop wrinkle, auto lip & auto spot protection
+      void detectFacesFromDrawable(photo.src, img, img.naturalWidth, img.naturalHeight)
+        .then((faces) => {
+          if (!cancelled && loadedImgRef.current?.src === photo.src) {
+            loadedImgRef.current.faces = faces;
+            setImgVersion((v) => v + 1);
+          }
+        })
+        .catch(() => {});
+    };
+    img.src = photo.src;
+    return () => {
+      cancelled = true;
+    };
+  }, [photo?.src]);
+
+  const commitEdit = useCallback(
+    (next: PhotoEditConfig, recordHistory = true) => {
+      if (!photo) return;
+      if (recordHistory) {
+        setUndoStack((prev) => [...prev.slice(-29), clonePhotoEdit(photo.edit)]);
+        setRedoStack([]);
+      }
+      onUpdateEdit(photo.id, hasActivePhotoEdit(next) ? next : undefined);
+    },
+    [onUpdateEdit, photo]
+  );
+
+  const handleUndo = useCallback(() => {
+    if (!photo || undoStack.length === 0) return;
+    const previous = undoStack[undoStack.length - 1];
+    setUndoStack((prev) => prev.slice(0, -1));
+    setRedoStack((prev) => [...prev.slice(-29), clonePhotoEdit(photo.edit)]);
+    onUpdateEdit(photo.id, hasActivePhotoEdit(previous) ? previous : undefined);
+  }, [onUpdateEdit, photo, undoStack]);
+
+  const handleRedo = useCallback(() => {
+    if (!photo || redoStack.length === 0) return;
+    const next = redoStack[redoStack.length - 1];
+    setRedoStack((prev) => prev.slice(0, -1));
+    setUndoStack((prev) => [...prev.slice(-29), clonePhotoEdit(photo.edit)]);
+    onUpdateEdit(photo.id, hasActivePhotoEdit(next) ? next : undefined);
+  }, [onUpdateEdit, photo, redoStack]);
+
+  // Keyboard shortcuts
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT')
+      ) {
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) handleRedo();
+        else handleUndo();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        handleRedo();
+        return;
+      }
+      const lower = e.key.toLowerCase();
+      const matched = TOOLS.find((t) => t.key === lower);
+      if (matched) {
+        setTool(matched.id);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [handleRedo, handleUndo]);
+
+  // Render preview canvas whenever edit / tool / draft stroke changes
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    const loaded = loadedImgRef.current;
+    if (!canvas || !photo || !loaded || loaded.src !== photo.src) return;
+
+    const img = loaded.img;
+    const srcW = img.naturalWidth;
+    const srcH = img.naturalHeight;
+    if (srcW <= 0 || srcH <= 0) return;
+
+    const isCropMode = tool === 'crop' && !showOriginal;
+    const editToRender: PhotoEditConfig = showOriginal
+      ? { ...clonePhotoEdit(undefined), rotation: currentEdit.rotation, flipX: currentEdit.flipX }
+      : {
+          ...currentEdit,
+          // In crop tool, display full uncropped oriented frame so user can drag/expand crop box freely
+          crop: isCropMode ? FULL_CROP : currentEdit.crop,
+          strokes: activeStrokeRef.current
+            ? [...currentEdit.strokes, activeStrokeRef.current]
+            : currentEdit.strokes,
+        };
+
+    const rendered = renderEditedToCanvas(img, srcW, srcH, editToRender, {
+      maxEdge: PREVIEW_MAX_EDGE,
+      faceZones: loaded.faces,
+      targetCanvas: canvas,
+    });
+    setCanvasRect({ w: rendered.width, h: rendered.height });
+  }, [photo, imgVersion, currentEdit, tool, showOriginal, draftStrokeTick]);
+
+  // Crop interactions
+  const handleCropPointerDown = (handle: DragHandle, e: React.PointerEvent) => {
+    if (!photo || tool !== 'crop' || showOriginal) return;
+    e.stopPropagation();
+    e.preventDefault();
+    (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+    cropDragRef.current = {
+      handle,
+      startX: e.clientX,
+      startY: e.clientY,
+      startCrop: clampCropRect(currentEdit.crop),
+    };
+    setDraftCrop(clampCropRect(currentEdit.crop));
+  };
+
+  const handleCropPointerMove = (e: React.PointerEvent) => {
+    const drag = cropDragRef.current;
+    const canvas = canvasRef.current;
+    if (!drag || !canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+
+    const dx = (e.clientX - drag.startX) / rect.width;
+    const dy = (e.clientY - drag.startY) / rect.height;
+    const s = drag.startCrop;
+    const minS = 0.08;
+    let next: PhotoCropRect = { ...s };
+
+    if (drag.handle === 'move') {
+      next.x = Math.max(0, Math.min(1 - s.w, s.x + dx));
+      next.y = Math.max(0, Math.min(1 - s.h, s.y + dy));
+    } else {
+      let x0 = s.x;
+      let y0 = s.y;
+      let x1 = s.x + s.w;
+      let y1 = s.y + s.h;
+      if (drag.handle.includes('w')) x0 = Math.max(0, Math.min(x1 - minS, s.x + dx));
+      if (drag.handle.includes('e')) x1 = Math.min(1, Math.max(x0 + minS, s.x + s.w + dx));
+      if (drag.handle.includes('n')) y0 = Math.max(0, Math.min(y1 - minS, s.y + dy));
+      if (drag.handle.includes('s')) y1 = Math.min(1, Math.max(y0 + minS, s.y + s.h + dy));
+      next = clampCropRect({ x: x0, y: y0, w: x1 - x0, h: y1 - y0 });
+    }
+    setDraftCrop(next);
+  };
+
+  const handleCropPointerUp = () => {
+    if (!cropDragRef.current) return;
+    cropDragRef.current = null;
+    if (draftCrop) {
+      commitEdit({ ...clonePhotoEdit(currentEdit), crop: clampCropRect(draftCrop) });
+      setDraftCrop(null);
+    }
+  };
+
+  // Brush interactions
+  const activeBrushRadius =
+    tool === 'heal' ? healRadius : tool === 'wrinkle' ? wrinkleRadius : lipRadius;
+
+  const getNormalizedPoint = (e: React.PointerEvent) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return null;
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    return {
+      x: Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)),
+      y: Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height)),
+      pxX: e.clientX - rect.left,
+      pxY: e.clientY - rect.top,
+      rectW: rect.width,
+      rectH: rect.height,
+    };
+  };
+
+  const isBrushTool = tool === 'heal' || tool === 'wrinkle' || tool === 'lip';
+
+  const handleCanvasPointerDown = (e: React.PointerEvent) => {
+    if (!photo || !isBrushTool || showOriginal) return;
+    const pt = getNormalizedPoint(e);
+    if (!pt) return;
+    e.preventDefault();
+    (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+
+    const brushType: RetouchBrushTool =
+      tool === 'heal' ? 'spot_heal' : tool === 'wrinkle' ? 'wrinkle_smooth' : 'lip_tint';
+
+    activeStrokeRef.current = {
+      id: `st_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      tool: brushType,
+      points: [{ x: pt.x, y: pt.y }],
+      radius: activeBrushRadius,
+      strength:
+        tool === 'heal' ? healStrength : tool === 'wrinkle' ? wrinkleStrength : lipOpacity,
+      ...(tool === 'lip' ? { color: lipColor, gloss: lipGloss } : {}),
+      ...(tool === 'wrinkle' ? { tolerance: wrinkleTolerance } : {}),
+    };
+    setDraftStrokeTick((t) => t + 1);
+  };
+
+  const handleCanvasPointerMove = (e: React.PointerEvent) => {
+    const pt = getNormalizedPoint(e);
+    if (!pt) return;
+    setCursorPos({ x: pt.pxX, y: pt.pxY });
+
+    const stroke = activeStrokeRef.current;
+    if (!stroke) return;
+    const last = stroke.points[stroke.points.length - 1];
+    if (last && Math.hypot(pt.x - last.x, pt.y - last.y) < 0.004) return;
+    stroke.points.push({ x: pt.x, y: pt.y });
+    setDraftStrokeTick((t) => t + 1);
+  };
+
+  const handleCanvasPointerUp = () => {
+    const stroke = activeStrokeRef.current;
+    if (!stroke) return;
+    activeStrokeRef.current = null;
+    commitEdit({
+      ...clonePhotoEdit(currentEdit),
+      strokes: [...currentEdit.strokes, stroke],
+    });
+  };
+
+  const handleAutoTrimCurrent = async () => {
+    if (!photo) return;
+    setAutoTrimBusy(true);
+    try {
+      const detected = await autoDetectPhotoBorderCrop(
+        photo.src,
+        autoTrimTolerance,
+        autoTrimMargin,
+        currentEdit.rotation,
+        currentEdit.flipX
+      );
+      commitEdit({ ...clonePhotoEdit(currentEdit), crop: detected });
+      const trimmed = isCropModified(detected);
+      onNotify(
+        trimmed
+          ? `Đã tự cắt viền thừa (${Math.round(detected.w * 100)}% × ${Math.round(detected.h * 100)}%).`
+          : 'Ảnh không có viền thừa rõ rệt để cắt.',
+        trimmed ? 'success' : 'info'
+      );
+    } catch {
+      onNotify('Không phân tích được viền thừa của ảnh.', 'warn');
+    } finally {
+      setAutoTrimBusy(false);
+    }
+  };
+
+  const handleAutoColorCurrent = async () => {
+    if (!photo) return;
+    setAutoColorBusy(true);
+    try {
+      const color = await autoAnalyzePhotoColor(
+        photo.src,
+        currentEdit.crop,
+        currentEdit.rotation,
+        currentEdit.flipX
+      );
+      commitEdit({ ...clonePhotoEdit(currentEdit), color });
+      onNotify('Đã tự cân bằng sáng & màu theo histogram ảnh.', 'success');
+    } catch {
+      onNotify('Không phân tích được ánh sáng ảnh.', 'warn');
+    } finally {
+      setAutoColorBusy(false);
+    }
+  };
+
+  const handleApplyAspect = (id: string, ratio: number | null) => {
+    setAspectId(id);
+    if (!photo || !ratio) return;
+    const naturalW = loadedImgRef.current?.src === photo.src ? loadedImgRef.current.img.naturalWidth : 0;
+    const naturalH = loadedImgRef.current?.src === photo.src ? loadedImgRef.current.img.naturalHeight : 0;
+    const oriented = getOrientedDimensions(
+      naturalW || photo.width || 1000,
+      naturalH || photo.height || 1000,
+      currentEdit.rotation
+    );
+    const nextCrop = applyAspectRatioToCrop(
+      currentEdit.crop,
+      ratio,
+      oriented.width,
+      oriented.height
+    );
+    commitEdit({ ...clonePhotoEdit(currentEdit), crop: nextCrop });
+  };
+
+  const handleColorChange = (patch: Partial<ColorAdjustments>) => {
+    commitEdit({
+      ...clonePhotoEdit(currentEdit),
+      color: { ...currentEdit.color, ...patch },
+    });
+  };
+
+  const clearStrokesByTool = (targetTool: RetouchBrushTool, label: string) => {
+    const remaining = currentEdit.strokes.filter((s) => s.tool !== targetTool);
+    if (remaining.length === currentEdit.strokes.length) return;
+    commitEdit({ ...clonePhotoEdit(currentEdit), strokes: remaining });
+    onNotify(`Đã xoá toàn bộ nét ${label} trên ảnh này.`, 'info');
+  };
+
+  const runBatchAutoTrim = async () => {
+    if (selectedIds.length === 0) {
+      onNotify('Hãy chọn ít nhất 1 ảnh ở dải dưới để cắt hàng loạt.', 'warn');
+      return;
+    }
+    setBatchProgress({ label: 'Đang cắt viền', done: 0, total: selectedIds.length });
+    try {
+      await onBatchAutoTrim(autoTrimTolerance, autoTrimMargin, selectedIds, (done, total) => {
+        setBatchProgress({ label: 'Đang cắt viền', done, total });
+      });
+    } finally {
+      setBatchProgress(null);
+    }
+  };
+
+  const runBatchAutoColor = async () => {
+    if (selectedIds.length === 0) {
+      onNotify('Hãy chọn ít nhất 1 ảnh ở dải dưới để chỉnh màu hàng loạt.', 'warn');
+      return;
+    }
+    setBatchProgress({ label: 'Đang cân bằng màu', done: 0, total: selectedIds.length });
+    try {
+      await onBatchAutoColor(selectedIds, (done, total) => {
+        setBatchProgress({ label: 'Đang cân bằng màu', done, total });
+      });
+    } finally {
+      setBatchProgress(null);
+    }
+  };
+
+  const runBatchAutoEnhanceAll = async () => {
+    if (selectedIds.length === 0) {
+      onNotify('Hãy chọn ít nhất 1 ảnh ở dải dưới để Auto xử lý.', 'warn');
+      return;
+    }
+    setBatchProgress({ label: 'Auto cắt + cân màu', done: 0, total: selectedIds.length });
+    try {
+      await onBatchAutoEnhanceAll(autoTrimTolerance, autoTrimMargin, selectedIds, (done, total) => {
+        setBatchProgress({ label: 'Auto cắt + cân màu', done, total });
+      });
+    } finally {
+      setBatchProgress(null);
+    }
+  };
+
+  const handleAutoSpotsCurrent = async () => {
+    if (!photo) return;
+    setAutoSpotBusy(true);
+    try {
+      let faces = loadedImgRef.current?.src === photo.src ? loadedImgRef.current.faces : undefined;
+      if (!faces && loadedImgRef.current?.src === photo.src) {
+        faces = await detectFacesFromDrawable(
+          photo.src,
+          loadedImgRef.current.img,
+          loadedImgRef.current.img.naturalWidth,
+          loadedImgRef.current.img.naturalHeight
+        ).catch(() => []);
+        if (loadedImgRef.current?.src === photo.src) {
+          loadedImgRef.current.faces = faces;
+          setImgVersion((v) => v + 1);
+        }
+      }
+      const detected = await autoDetectPhotoSpots(photo.src, currentEdit, faces, {
+        sensitivity: autoSpotSensitivity,
+        includeBackdropDust: autoSpotBackdropDust,
+      });
+      // Replace previous automatic spot dots cleanly so tweaking sensitivity never duplicates them
+      const manualStrokes = currentEdit.strokes.filter((s) => !s.id.startsWith('auto_spot_'));
+      commitEdit({
+        ...clonePhotoEdit(currentEdit),
+        strokes: [...manualStrokes, ...detected],
+      });
+      onNotify(
+        detected.length > 0
+          ? `Đã tự động xoá ${detected.length} điểm mụn/vết/bụi (giữ nguyên mắt, mũi, môi).`
+          : 'Không phát hiện mụn/vết rõ rệt ở độ nhạy hiện tại.',
+        detected.length > 0 ? 'success' : 'info'
+      );
+    } catch {
+      onNotify('Không phân tích được vết mụn trên ảnh.', 'warn');
+    } finally {
+      setAutoSpotBusy(false);
+    }
+  };
+
+  const handleToggleAutoWrinkle = () => {
+    const nextEnabled = !currentEdit.autoBackdropSmooth;
+    commitEdit({
+      ...clonePhotoEdit(currentEdit),
+      autoBackdropSmooth: nextEnabled,
+      autoBackdropStrength: nextEnabled ? currentEdit.autoBackdropStrength || 0.72 : currentEdit.autoBackdropStrength,
+      autoBackdropTolerance: nextEnabled ? currentEdit.autoBackdropTolerance || 36 : currentEdit.autoBackdropTolerance,
+    });
+    onNotify(
+      nextEnabled
+        ? 'Đã bật Auto xoá nhăn phông (bảo vệ tóc, mặt & vai).'
+        : 'Đã tắt Auto xoá nhăn phông.',
+      nextEnabled ? 'success' : 'info'
+    );
+  };
+
+  const handleToggleAutoLip = async () => {
+    if (!photo) return;
+    const nextEnabled = !currentEdit.autoLipEnabled;
+    if (nextEnabled && loadedImgRef.current?.src === photo.src && !loadedImgRef.current.faces) {
+      const faces = await detectFacesFromDrawable(
+        photo.src,
+        loadedImgRef.current.img,
+        loadedImgRef.current.img.naturalWidth,
+        loadedImgRef.current.img.naturalHeight
+      ).catch(() => []);
+      if (loadedImgRef.current?.src === photo.src) {
+        loadedImgRef.current.faces = faces;
+        setImgVersion((v) => v + 1);
+      }
+      if (!faces.length) {
+        onNotify('Không tìm thấy khuôn mặt rõ trong ảnh để tự tô môi — bạn có thể dùng cọ thủ công.', 'warn');
+        return;
+      }
+    }
+    commitEdit({
+      ...clonePhotoEdit(currentEdit),
+      autoLipEnabled: nextEnabled,
+      autoLipColor: lipColor,
+      autoLipOpacity: lipOpacity,
+      autoLipGloss: lipGloss,
+    });
+    onNotify(
+      nextEnabled
+        ? 'Đã bật Auto tô môi tự nhiên (đổi màu/đậm nhạt sẽ cập nhật ngay).'
+        : 'Đã tắt Auto tô môi.',
+      nextEnabled ? 'success' : 'info'
+    );
+  };
+
+  const updateLipColor = (hex: string) => {
+    setLipColor(hex);
+    if (currentEdit.autoLipEnabled) {
+      commitEdit(
+        { ...clonePhotoEdit(currentEdit), autoLipColor: hex },
+        false
+      );
+    }
+  };
+
+  const updateLipOpacity = (val: number) => {
+    setLipOpacity(val);
+    if (currentEdit.autoLipEnabled) {
+      commitEdit(
+        { ...clonePhotoEdit(currentEdit), autoLipOpacity: val },
+        false
+      );
+    }
+  };
+
+  const updateLipGloss = (val: number) => {
+    setLipGloss(val);
+    if (currentEdit.autoLipEnabled) {
+      commitEdit(
+        { ...clonePhotoEdit(currentEdit), autoLipGloss: val },
+        false
+      );
+    }
+  };
+
+  const runBatchAutoSpots = async () => {
+    if (selectedIds.length === 0) {
+      onNotify('Hãy chọn ít nhất 1 ảnh ở dải dưới để Auto xoá vết hàng loạt.', 'warn');
+      return;
+    }
+    setBatchProgress({ label: 'Auto xoá vết & mụn', done: 0, total: selectedIds.length });
+    try {
+      await onBatchAutoSpots(autoSpotSensitivity, autoSpotBackdropDust, selectedIds, (done, total) => {
+        setBatchProgress({ label: 'Auto xoá vết & mụn', done, total });
+      });
+    } finally {
+      setBatchProgress(null);
+    }
+  };
+
+  const runBatchAutoWrinkle = async () => {
+    if (selectedIds.length === 0) {
+      onNotify('Hãy chọn ít nhất 1 ảnh ở dải dưới để Auto xoá nhăn hàng loạt.', 'warn');
+      return;
+    }
+    setBatchProgress({ label: 'Auto xoá nhăn phông', done: 0, total: selectedIds.length });
+    try {
+      await onBatchAutoWrinkle(
+        currentEdit.autoBackdropStrength || 0.72,
+        currentEdit.autoBackdropTolerance || 36,
+        selectedIds,
+        (done, total) => {
+          setBatchProgress({ label: 'Auto xoá nhăn phông', done, total });
+        }
+      );
+    } finally {
+      setBatchProgress(null);
+    }
+  };
+
+  const runBatchAutoLip = async () => {
+    if (selectedIds.length === 0) {
+      onNotify('Hãy chọn ít nhất 1 ảnh ở dải dưới để Auto tô môi hàng loạt.', 'warn');
+      return;
+    }
+    setBatchProgress({ label: 'Auto tô môi', done: 0, total: selectedIds.length });
+    try {
+      await onBatchAutoLip(lipColor, lipOpacity, lipGloss, selectedIds, (done, total) => {
+        setBatchProgress({ label: 'Auto tô môi', done, total });
+      });
+    } finally {
+      setBatchProgress(null);
+    }
+  };
+
+  const loadedNatW =
+    photo && loadedImgRef.current?.src === photo.src ? loadedImgRef.current.img.naturalWidth : 0;
+  const loadedNatH =
+    photo && loadedImgRef.current?.src === photo.src ? loadedImgRef.current.img.naturalHeight : 0;
+  const outDims = photo
+    ? getEditedOutputDimensions(
+        loadedNatW || photo.width,
+        loadedNatH || photo.height,
+        currentEdit
+      )
+    : { width: 0, height: 0 };
+  const activeStrokeCounts = {
+    heal: currentEdit.strokes.filter((s) => s.tool === 'spot_heal').length,
+    autoHeal: currentEdit.strokes.filter((s) => s.tool === 'spot_heal' && s.id.startsWith('auto_spot_')).length,
+    wrinkle: currentEdit.strokes.filter((s) => s.tool === 'wrinkle_smooth').length,
+    lip: currentEdit.strokes.filter((s) => s.tool === 'lip_tint').length,
+  };
+
+  // Cursor ring size in screen pixels
+  const canvasDomRect = canvasRef.current?.getBoundingClientRect();
+  const displayMaxDim = canvasDomRect
+    ? Math.max(canvasDomRect.width, canvasDomRect.height)
+    : 600;
+  const cursorRadiusPx = Math.max(5, Math.round(activeBrushRadius * displayMaxDim));
+
+  if (!photo) {
+    return (
+      <div className="flex-1 flex flex-col items-center justify-center p-8 text-center bg-[#0B0B0C]">
+        <input
+          ref={fileInputRef}
+          type="file"
+          multiple
+          accept="image/*"
+          className="hidden"
+          onChange={(e) => {
+            if (e.target.files?.length) onAddFiles(e.target.files);
+            e.target.value = '';
+          }}
+        />
+        <div className="w-16 h-16 rounded-2xl bg-[#E5A93B]/10 border border-[#E5A93B]/30 flex items-center justify-center mb-5">
+          <SlidersHorizontal className="w-7 h-7 text-[#E5A93B]" />
+        </div>
+        <h2 className="text-lg font-semibold text-[#F4F3EF]">
+          Chọn hoặc tải ảnh để chỉnh sửa
+        </h2>
+        <p className="text-sm text-[#A1A1AA] mt-2 max-w-md leading-relaxed">
+          Auto-Cut viền thừa chính xác, cân bằng sáng màu tự động, xoá nhăn phông, tô môi, xoá vết — xuất hàng loạt có hoặc không chèn Watermark.
+        </p>
+        <button
+          type="button"
+          onClick={() => fileInputRef.current?.click()}
+          className="mt-6 inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#E5A93B] hover:bg-[#F0B84F] text-[#0B0B0C] text-sm font-semibold cursor-pointer transition-colors"
+        >
+          <Upload className="w-4 h-4" />
+          <span>Tải ảnh lên ngay</span>
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden bg-[#0B0B0C]">
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        accept="image/*"
+        className="hidden"
+        onChange={(e) => {
+          if (e.target.files?.length) onAddFiles(e.target.files);
+          e.target.value = '';
+        }}
+      />
+
+      {/* Left Tool Rail */}
+      <div className="flex lg:flex-col shrink-0 lg:w-[82px] gap-1 p-2 border-b lg:border-b-0 lg:border-r border-white/[0.08] bg-[#0E0E10] overflow-x-auto">
+        {TOOLS.map((item) => {
+          const Icon = item.icon;
+          const active = tool === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              data-testid={`edit-tool-${item.id}`}
+              onClick={() => setTool(item.id)}
+              title={`${item.label} (${item.hint})`}
+              className={`flex flex-col items-center justify-center gap-1 px-2 py-2.5 rounded-xl text-[11px] font-medium transition-all cursor-pointer shrink-0 whitespace-nowrap border ${
+                active
+                  ? 'bg-[#E5A93B]/15 border-[#E5A93B]/45 text-[#F6D58E]'
+                  : 'bg-transparent border-transparent text-[#A1A1AA] hover:text-[#F4F3EF] hover:bg-white/[0.04]'
+              }`}
+            >
+              <Icon className="w-4 h-4 shrink-0" />
+              <span>{item.short}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Center Stage + Bottom Batch Strip */}
+      <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
+        {/* Stage Header Bar */}
+        <div className="h-12 shrink-0 px-4 flex items-center justify-between gap-2 border-b border-white/[0.06] bg-[#101012]">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="text-xs font-medium text-[#F4F3EF] truncate max-w-[160px] sm:max-w-[260px]">
+              {photo.name}
+            </span>
+            <span className="hidden sm:inline text-[11px] font-mono text-[#71717A] tabular-nums">
+              {outDims.width}×{outDims.height} px
+            </span>
+            {hasActivePhotoEdit(photo.edit) && (
+              <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#E5A93B]/15 text-[#F6D58E] font-medium whitespace-nowrap">
+                Đã chỉnh
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={handleUndo}
+              disabled={undoStack.length === 0}
+              title="Hoàn tác (Ctrl+Z)"
+              className="p-1.5 rounded-lg bg-[#19191D] hover:bg-[#232329] border border-white/[0.08] text-[#D4D4D8] disabled:opacity-35 cursor-pointer"
+            >
+              <Undo2 className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={handleRedo}
+              disabled={redoStack.length === 0}
+              title="Làm lại (Ctrl+Y)"
+              className="p-1.5 rounded-lg bg-[#19191D] hover:bg-[#232329] border border-white/[0.08] text-[#D4D4D8] disabled:opacity-35 cursor-pointer"
+            >
+              <Redo2 className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onMouseDown={() => setShowOriginal(true)}
+              onMouseUp={() => setShowOriginal(false)}
+              onMouseLeave={() => setShowOriginal(false)}
+              onTouchStart={() => setShowOriginal(true)}
+              onTouchEnd={() => setShowOriginal(false)}
+              title="Giữ để so sánh với ảnh gốc"
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-medium cursor-pointer transition-colors ${
+                showOriginal
+                  ? 'bg-[#E5A93B] border-[#E5A93B] text-[#0B0B0C]'
+                  : 'bg-[#19191D] border-white/[0.08] text-[#D4D4D8] hover:bg-[#232329]'
+              }`}
+            >
+              <Eye className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">{showOriginal ? 'Ảnh gốc' : 'So sánh'}</span>
+            </button>
+            <button
+              type="button"
+              disabled={!hasActivePhotoEdit(photo.edit)}
+              onClick={() => {
+                commitEdit(clonePhotoEdit(undefined));
+                setAspectId('free');
+                onNotify('Đã khôi phục ảnh gốc.', 'info');
+              }}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#19191D] hover:bg-[#232329] border border-white/[0.08] text-xs text-[#A1A1AA] hover:text-[#F4F3EF] disabled:opacity-35 cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">Gốc</span>
+            </button>
+            <button
+              type="button"
+              onClick={onGoToWatermark}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#1F1F24] hover:bg-[#2A2A31] border border-white/[0.12] text-[#F4F3EF] text-xs font-medium cursor-pointer whitespace-nowrap"
+            >
+              <span className="hidden sm:inline">Đóng dấu</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+
+        {/* Canvas Preview Area */}
+        <div
+          ref={stageWrapRef}
+          className="flex-1 min-h-0 flex items-center justify-center p-4 overflow-hidden bg-[#09090B] select-none"
+        >
+          <div
+            className="relative max-w-full max-h-full flex items-center justify-center"
+            onPointerLeave={() => setCursorPos(null)}
+          >
+            <canvas
+              ref={canvasRef}
+              onPointerDown={handleCanvasPointerDown}
+              onPointerMove={handleCanvasPointerMove}
+              onPointerUp={handleCanvasPointerUp}
+              onPointerCancel={handleCanvasPointerUp}
+              className={`max-w-full max-h-[calc(100vh-280px)] w-auto h-auto rounded-lg shadow-2xl border border-white/[0.08] touch-none ${
+                isBrushTool && !showOriginal ? 'cursor-none' : 'cursor-default'
+              }`}
+            />
+
+            {/* Brush cursor preview ring */}
+            {isBrushTool && !showOriginal && cursorPos && (
+              <div
+                className="pointer-events-none absolute rounded-full border-2 shadow-[0_0_0_1px_rgba(0,0,0,0.65)]"
+                style={{
+                  left: cursorPos.x - cursorRadiusPx,
+                  top: cursorPos.y - cursorRadiusPx,
+                  width: cursorRadiusPx * 2,
+                  height: cursorRadiusPx * 2,
+                  borderColor: tool === 'lip' ? lipColor : '#E5A93B',
+                  backgroundColor:
+                    tool === 'lip'
+                      ? `${lipColor}28`
+                      : 'rgba(229,169,59,0.12)',
+                }}
+              />
+            )}
+
+            {/* Interactive Crop Box Overlay */}
+            {tool === 'crop' && !showOriginal && canvasRect.w > 0 && (
+              <div
+                className="absolute inset-0 overflow-hidden rounded-lg touch-none"
+                onPointerMove={handleCropPointerMove}
+                onPointerUp={handleCropPointerUp}
+                onPointerCancel={handleCropPointerUp}
+              >
+                <div
+                  data-testid="crop-box-overlay"
+                  onPointerDown={(e) => handleCropPointerDown('move', e)}
+                  className="absolute border-2 border-[#E5A93B] cursor-move shadow-[0_0_0_9999px_rgba(0,0,0,0.62)]"
+                  style={{
+                    left: `${effectiveCrop.x * 100}%`,
+                    top: `${effectiveCrop.y * 100}%`,
+                    width: `${effectiveCrop.w * 100}%`,
+                    height: `${effectiveCrop.h * 100}%`,
+                  }}
+                >
+                  <div className="pointer-events-none absolute inset-0 grid grid-cols-3 grid-rows-3">
+                    <div className="border-r border-b border-white/25" />
+                    <div className="border-r border-b border-white/25" />
+                    <div className="border-b border-white/25" />
+                    <div className="border-r border-b border-white/25" />
+                    <div className="border-r border-b border-white/25" />
+                    <div className="border-b border-white/25" />
+                    <div className="border-r border-white/25" />
+                    <div className="border-r border-white/25" />
+                    <div />
+                  </div>
+
+                  {(
+                    [
+                      { h: 'nw', cls: '-top-1.5 -left-1.5 cursor-nwse-resize' },
+                      { h: 'ne', cls: '-top-1.5 -right-1.5 cursor-nesw-resize' },
+                      { h: 'sw', cls: '-bottom-1.5 -left-1.5 cursor-nesw-resize' },
+                      { h: 'se', cls: '-bottom-1.5 -right-1.5 cursor-nwse-resize' },
+                      { h: 'n', cls: '-top-1.5 left-1/2 -translate-x-1/2 cursor-ns-resize' },
+                      { h: 's', cls: '-bottom-1.5 left-1/2 -translate-x-1/2 cursor-ns-resize' },
+                      { h: 'w', cls: 'top-1/2 -left-1.5 -translate-y-1/2 cursor-ew-resize' },
+                      { h: 'e', cls: 'top-1/2 -right-1.5 -translate-y-1/2 cursor-ew-resize' },
+                    ] as Array<{ h: DragHandle; cls: string }>
+                  ).map(({ h, cls }) => (
+                    <button
+                      key={h}
+                      type="button"
+                      aria-label={`Kéo góc ${h}`}
+                      onPointerDown={(e) => handleCropPointerDown(h, e)}
+                      className={`absolute w-3.5 h-3.5 rounded-sm bg-[#E5A93B] border border-[#0B0B0C] ${cls}`}
+                    />
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Sleek Bottom Batch Filmstrip */}
+        <div className="h-[92px] shrink-0 border-t border-white/[0.08] bg-[#0F0F12] px-3 py-2 flex items-center gap-3">
+          {/* Batch selection controls */}
+          <div className="flex flex-col justify-between h-full shrink-0 pr-2 border-r border-white/[0.08] min-w-[116px]">
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#E5A93B]/15 hover:bg-[#E5A93B]/25 border border-[#E5A93B]/35 text-[11px] font-semibold text-[#F6D58E] cursor-pointer whitespace-nowrap"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Thêm ảnh</span>
+            </button>
+            <div className="flex items-center justify-between gap-2 text-[11px]">
+              <button
+                type="button"
+                onClick={() => onSelectAllExport(!allSelected)}
+                className="text-[#A1A1AA] hover:text-[#F4F3EF] cursor-pointer whitespace-nowrap"
+              >
+                {allSelected ? 'Bỏ chọn' : 'Chọn hết'}
+              </button>
+              <span className="font-mono text-[#E5A93B] tabular-nums">
+                {selectedCount}/{allPhotos.length}
+              </span>
+            </div>
+          </div>
+
+          {/* Thumbnail queue */}
+          <div className="flex-1 flex items-center gap-2 overflow-x-auto studio-scroll h-full py-0.5">
+            {allPhotos.map((p) => {
+              const isCurrent = p.id === photo.id;
+              const edited = hasActivePhotoEdit(p.edit);
+              const trimmed = p.edit ? isCropModified(p.edit.crop) : false;
+              return (
+                <div
+                  key={p.id}
+                  onClick={() => onSelectPhoto(p.id)}
+                  title={p.name}
+                  className={`relative h-[68px] w-[68px] shrink-0 rounded-lg overflow-hidden border-2 cursor-pointer transition-all group ${
+                    isCurrent
+                      ? 'border-[#E5A93B] ring-2 ring-[#E5A93B]/25'
+                      : p.selectedForExport
+                        ? 'border-white/25 hover:border-white/45'
+                        : 'border-white/[0.06] opacity-55 hover:opacity-90'
+                  }`}
+                >
+                  <img
+                    src={p.src}
+                    alt={p.name}
+                    className="w-full h-full object-cover"
+                    loading="lazy"
+                  />
+                  {/* Selection checkbox */}
+                  <button
+                    type="button"
+                    aria-label={`Chọn ${p.name}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onToggleSelectExport(p.id);
+                    }}
+                    className={`absolute top-1 left-1 w-4 h-4 rounded flex items-center justify-center border cursor-pointer transition-colors ${
+                      p.selectedForExport
+                        ? 'bg-[#E5A93B] border-[#E5A93B] text-[#0B0B0C]'
+                        : 'bg-black/60 border-white/40 text-transparent hover:border-white'
+                    }`}
+                  >
+                    <Check className="w-2.5 h-2.5 stroke-[3]" />
+                  </button>
+                  {edited && (
+                    <span
+                      title="Đã chỉnh sửa"
+                      className="absolute top-1 right-1 w-2 h-2 rounded-full bg-emerald-400 ring-1 ring-black"
+                    />
+                  )}
+                  {trimmed && (
+                    <span className="absolute bottom-0 inset-x-0 bg-black/70 text-[9px] font-medium text-[#F6D58E] text-center py-0.5 leading-none">
+                      Đã cắt
+                    </span>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+
+      {/* Right Tool Inspector + Docked Batch Export Footer */}
+      <aside className="flex flex-col shrink-0 lg:w-[336px] border-t lg:border-t-0 lg:border-l border-white/[0.08] bg-[#111113] overflow-hidden">
+        <div className="px-4 py-3 border-b border-white/[0.08] flex items-center justify-between">
+          <span className="text-[13px] font-semibold text-[#F4F3EF]">
+            {TOOLS.find((t) => t.id === tool)?.label}
+          </span>
+          <span className="text-[10px] font-mono text-[#71717A] uppercase">
+            Phím {TOOLS.find((t) => t.id === tool)?.hint}
+          </span>
+        </div>
+
+        {/* Live batch progress bar */}
+        {batchProgress && (
+          <div className="px-4 py-2.5 bg-[#19150E] border-b border-[#E5A93B]/25 space-y-1.5">
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="text-[#F6D58E] font-medium">{batchProgress.label}…</span>
+              <span className="font-mono text-[#E4E4E7] tabular-nums">
+                {batchProgress.done}/{batchProgress.total}
+              </span>
+            </div>
+            <div className="h-1.5 rounded-full bg-white/[0.08] overflow-hidden">
+              <div
+                className="h-full bg-[#E5A93B] transition-all duration-150"
+                style={{
+                  width: `${Math.round(
+                    (batchProgress.done / Math.max(1, batchProgress.total)) * 100
+                  )}%`,
+                }}
+              />
+            </div>
+          </div>
+        )}
+
+        <div className="flex-1 overflow-y-auto studio-scroll p-4 space-y-4">
+          {tool === 'crop' && (
+            <>
+              <div className="rounded-xl border border-[#E5A93B]/30 bg-[#E5A93B]/[0.06] p-3 space-y-2.5">
+                <button
+                  type="button"
+                  data-testid="auto-trim-btn"
+                  disabled={autoTrimBusy || batchBusy}
+                  onClick={() => void handleAutoTrimCurrent()}
+                  className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-3 rounded-lg bg-[#E5A93B] hover:bg-[#F0B84F] text-[#0B0B0C] text-xs font-semibold cursor-pointer disabled:opacity-60"
+                >
+                  <Scissors className="w-3.5 h-3.5" />
+                  <span>{autoTrimBusy ? 'Đang dò viền 512px...' : 'Auto-Cut viền thừa'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="auto-enhance-batch-btn"
+                  disabled={batchBusy || selectedCount === 0}
+                  onClick={() => void runBatchAutoEnhanceAll()}
+                  className="w-full inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg bg-[#1F1A11] hover:bg-[#2A2315] border border-[#E5A93B]/40 text-[#F6D58E] text-[11px] font-semibold cursor-pointer disabled:opacity-45"
+                >
+                  <Wand2 className="w-3.5 h-3.5" />
+                  <span>Auto Cắt + Cân màu ({selectedCount} ảnh)</span>
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="batch-auto-trim-btn"
+                  disabled={batchBusy || selectedCount === 0}
+                  onClick={() => void runBatchAutoTrim()}
+                  className="w-full inline-flex items-center justify-center gap-1.5 py-2 rounded-lg border border-white/[0.12] bg-[#19191D] hover:bg-[#232329] text-[11px] font-medium text-[#F4F3EF] cursor-pointer disabled:opacity-45"
+                >
+                  <CopyCheck className="w-3.5 h-3.5 text-[#E5A93B]" />
+                  <span>Chỉ Auto-Cut đã chọn ({selectedCount})</span>
+                </button>
+
+                <div className="pt-1 space-y-2.5">
+                  <EditSlider
+                    label="Độ nhạy dò viền"
+                    value={autoTrimTolerance}
+                    min={8}
+                    max={72}
+                    display={`${autoTrimTolerance}`}
+                    onChange={setAutoTrimTolerance}
+                  />
+                  <EditSlider
+                    label="Chừa lề an toàn"
+                    value={autoTrimMargin}
+                    min={0}
+                    max={4}
+                    step={0.5}
+                    display={`${autoTrimMargin.toFixed(1)}%`}
+                    onChange={setAutoTrimMargin}
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <div className="text-xs font-medium text-[#A1A1AA]">Tỉ lệ khung hình</div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {CROP_ASPECT_PRESETS.map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => handleApplyAspect(p.id, p.ratio)}
+                      className={`py-1.5 rounded-lg text-xs font-medium border cursor-pointer ${
+                        aspectId === p.id
+                          ? 'bg-[#E5A93B]/15 border-[#E5A93B] text-[#F6D58E]'
+                          : 'bg-[#19191D] border-white/[0.08] text-[#A1A1AA] hover:text-[#F4F3EF]'
+                      }`}
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <div className="text-xs font-medium text-[#A1A1AA]">Xoay &amp; Lật ảnh</div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      commitEdit({
+                        ...clonePhotoEdit(currentEdit),
+                        rotation: (((currentEdit.rotation + 270) % 360) as 0 | 90 | 180 | 270),
+                      })
+                    }
+                    className="inline-flex items-center justify-center gap-1.5 py-2 rounded-lg bg-[#19191D] hover:bg-[#232329] border border-white/[0.08] text-xs text-[#E4E4E7] cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Xoay trái</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      commitEdit({
+                        ...clonePhotoEdit(currentEdit),
+                        rotation: (((currentEdit.rotation + 90) % 360) as 0 | 90 | 180 | 270),
+                      })
+                    }
+                    className="inline-flex items-center justify-center gap-1.5 py-2 rounded-lg bg-[#19191D] hover:bg-[#232329] border border-white/[0.08] text-xs text-[#E4E4E7] cursor-pointer"
+                  >
+                    <RotateCw className="w-3.5 h-3.5" />
+                    <span>Xoay phải</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      commitEdit({
+                        ...clonePhotoEdit(currentEdit),
+                        flipX: !currentEdit.flipX,
+                      })
+                    }
+                    className={`inline-flex items-center justify-center gap-1.5 py-2 rounded-lg border text-xs cursor-pointer ${
+                      currentEdit.flipX
+                        ? 'bg-[#E5A93B]/15 border-[#E5A93B] text-[#F6D58E]'
+                        : 'bg-[#19191D] hover:bg-[#232329] border-white/[0.08] text-[#E4E4E7]'
+                    }`}
+                  >
+                    <FlipHorizontal2 className="w-3.5 h-3.5" />
+                    <span>Lật ngang</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAspectId('free');
+                      commitEdit({ ...clonePhotoEdit(currentEdit), crop: { ...FULL_CROP } });
+                    }}
+                    className="py-2 rounded-lg bg-[#19191D] hover:bg-[#232329] border border-white/[0.08] text-xs text-[#A1A1AA] hover:text-[#F4F3EF] cursor-pointer"
+                  >
+                    Bỏ cắt
+                  </button>
+                </div>
+              </div>
+            </>
+          )}
+
+          {tool === 'color' && (
+            <>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  data-testid="auto-color-btn"
+                  disabled={autoColorBusy || batchBusy}
+                  onClick={() => void handleAutoColorCurrent()}
+                  className="inline-flex items-center justify-center gap-1.5 py-2.5 px-2 rounded-lg bg-[#E5A93B] hover:bg-[#F0B84F] text-[#0B0B0C] text-xs font-semibold cursor-pointer disabled:opacity-60"
+                >
+                  <Wand2 className="w-3.5 h-3.5" />
+                  <span>{autoColorBusy ? 'Đang cân…' : 'Auto Đẹp'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={batchBusy || selectedCount === 0}
+                  onClick={() => void runBatchAutoColor()}
+                  className="inline-flex items-center justify-center gap-1 py-2.5 px-2 rounded-lg bg-[#19191D] hover:bg-[#232329] border border-[#E5A93B]/35 text-[#F6D58E] text-xs font-medium cursor-pointer disabled:opacity-45"
+                >
+                  <span>Auto ({selectedCount})</span>
+                </button>
+              </div>
+
+              <div className="space-y-2">
+                <div className="text-xs font-medium text-[#A1A1AA]">Preset màu nhanh</div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {COLOR_PRESETS.map((preset) => {
+                    const active = (Object.keys(preset.color) as Array<keyof ColorAdjustments>).every(
+                      (k) => currentEdit.color[k] === preset.color[k]
+                    );
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() =>
+                          commitEdit({
+                            ...clonePhotoEdit(currentEdit),
+                            color: { ...preset.color },
+                          })
+                        }
+                        className={`py-2 px-2.5 rounded-lg border text-xs cursor-pointer truncate text-left transition-colors ${
+                          active
+                            ? 'bg-[#E5A93B]/15 border-[#E5A93B] text-[#F6D58E] font-medium'
+                            : 'bg-[#19191D] hover:bg-[#232329] border-white/[0.08] text-[#E4E4E7]'
+                        }`}
+                      >
+                        {preset.name}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="space-y-3 pt-1 border-t border-white/[0.07]">
+                <div className="text-[11px] font-semibold text-[#F6D58E]">Ánh sáng</div>
+                <EditSlider label="Phơi sáng" value={currentEdit.color.exposure} min={-100} max={100} onChange={(v) => handleColorChange({ exposure: v })} />
+                <EditSlider label="Tương phản" value={currentEdit.color.contrast} min={-100} max={100} onChange={(v) => handleColorChange({ contrast: v })} />
+                <EditSlider label="Vùng sáng" value={currentEdit.color.highlights} min={-100} max={100} onChange={(v) => handleColorChange({ highlights: v })} />
+                <EditSlider label="Vùng tối" value={currentEdit.color.shadows} min={-100} max={100} onChange={(v) => handleColorChange({ shadows: v })} />
+                <EditSlider label="Điểm trắng" value={currentEdit.color.whites} min={-100} max={100} onChange={(v) => handleColorChange({ whites: v })} />
+                <EditSlider label="Điểm đen" value={currentEdit.color.blacks} min={-100} max={100} onChange={(v) => handleColorChange({ blacks: v })} />
+              </div>
+
+              <div className="space-y-3 pt-1 border-t border-white/[0.07]">
+                <div className="text-[11px] font-semibold text-[#F6D58E]">Màu sắc</div>
+                <EditSlider label="Nhiệt độ (Ấm)" value={currentEdit.color.temperature} min={-100} max={100} onChange={(v) => handleColorChange({ temperature: v })} />
+                <EditSlider label="Sắc độ (Hồng)" value={currentEdit.color.tint} min={-100} max={100} onChange={(v) => handleColorChange({ tint: v })} />
+                <EditSlider label="Độ tươi (Vibrance)" value={currentEdit.color.vibrance} min={-100} max={100} onChange={(v) => handleColorChange({ vibrance: v })} />
+                <EditSlider label="Bão hoà" value={currentEdit.color.saturation} min={-100} max={100} onChange={(v) => handleColorChange({ saturation: v })} />
+              </div>
+
+              <div className="space-y-3 pt-1 border-t border-white/[0.07]">
+                <div className="text-[11px] font-semibold text-[#F6D58E]">Chi tiết &amp; Viền</div>
+                <EditSlider label="Độ nét (Clarity)" value={currentEdit.color.clarity} min={0} max={100} onChange={(v) => handleColorChange({ clarity: v })} />
+                <EditSlider label="Tối viền (Vignette)" value={currentEdit.color.vignette} min={0} max={100} onChange={(v) => handleColorChange({ vignette: v })} />
+              </div>
+
+              <div className="space-y-1.5 pt-1">
+                {selectedCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => onBatchApplyColor({ ...currentEdit.color }, selectedIds)}
+                    className="w-full inline-flex items-center justify-center gap-1.5 py-2.5 rounded-lg bg-[#E5A93B]/15 hover:bg-[#E5A93B]/25 border border-[#E5A93B]/40 text-xs font-semibold text-[#F6D58E] cursor-pointer"
+                  >
+                    <CopyCheck className="w-3.5 h-3.5" />
+                    <span>Áp màu này cho {selectedCount} ảnh đã chọn</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() =>
+                    commitEdit({
+                      ...clonePhotoEdit(currentEdit),
+                      color: { ...DEFAULT_COLOR_ADJUSTMENTS },
+                    })
+                  }
+                  className="w-full py-2 rounded-lg bg-[#19191D] hover:bg-[#232329] border border-white/[0.08] text-xs text-[#A1A1AA] hover:text-[#F4F3EF] cursor-pointer"
+                >
+                  Đặt lại màu về 0
+                </button>
+              </div>
+            </>
+          )}
+
+          {tool === 'wrinkle' && (
+            <>
+              <div className="rounded-xl border border-[#E5A93B]/30 bg-[#E5A93B]/[0.06] p-3 space-y-2.5">
+                <button
+                  type="button"
+                  data-testid="auto-wrinkle-btn"
+                  disabled={batchBusy}
+                  onClick={handleToggleAutoWrinkle}
+                  className={`w-full inline-flex items-center justify-center gap-2 py-2.5 px-3 rounded-lg text-xs font-semibold cursor-pointer transition-colors disabled:opacity-50 ${
+                    currentEdit.autoBackdropSmooth
+                      ? 'bg-[#E5A93B] hover:bg-[#F0B84F] text-[#0B0B0C]'
+                      : 'bg-[#E5A93B] hover:bg-[#F0B84F] text-[#0B0B0C]'
+                  }`}
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>
+                    {currentEdit.autoBackdropSmooth
+                      ? 'Đang bật Auto xoá nhăn (Bấm để tắt)'
+                      : 'Auto xoá nhăn phông'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="batch-auto-wrinkle-btn"
+                  disabled={batchBusy || selectedCount === 0}
+                  onClick={() => void runBatchAutoWrinkle()}
+                  className="w-full inline-flex items-center justify-center gap-1.5 py-2 rounded-lg border border-white/[0.12] bg-[#19191D] hover:bg-[#232329] text-[11px] font-medium text-[#F4F3EF] cursor-pointer disabled:opacity-45"
+                >
+                  <CopyCheck className="w-3.5 h-3.5 text-[#E5A93B]" />
+                  <span>Auto nhăn ({selectedCount} ảnh)</span>
+                </button>
+
+                <p className="text-[11px] text-[#A1A1AA] leading-relaxed">
+                  Tự dựng bản đồ ánh sáng 4 góc (bilinear) + khóa cạnh Sobel giúp phẳng phông vải mà giữ nguyên tóc, vai &amp; khuôn mặt.
+                </p>
+
+                {currentEdit.autoBackdropSmooth && (
+                  <div className="space-y-2.5 pt-1">
+                    <EditSlider
+                      label="Độ mịn phông"
+                      value={Math.round(currentEdit.autoBackdropStrength * 100)}
+                      min={10}
+                      max={100}
+                      display={`${Math.round(currentEdit.autoBackdropStrength * 100)}%`}
+                      onChange={(v) =>
+                        commitEdit({
+                          ...clonePhotoEdit(currentEdit),
+                          autoBackdropStrength: v / 100,
+                        }, false)
+                      }
+                    />
+                    <EditSlider
+                      label="Dung sai màu phông"
+                      value={currentEdit.autoBackdropTolerance}
+                      min={10}
+                      max={65}
+                      onChange={(v) =>
+                        commitEdit({
+                          ...clonePhotoEdit(currentEdit),
+                          autoBackdropTolerance: v,
+                        }, false)
+                      }
+                    />
+                  </div>
+                )}
+              </div>
+
+              <div className="space-y-3 pt-1 border-t border-white/[0.07]">
+                <div className="text-xs font-semibold text-[#F6D58E]">
+                  Cọ xoá nhăn thủ công
+                </div>
+                <EditSlider
+                  label="Cỡ cọ"
+                  value={Math.round(wrinkleRadius * 1000)}
+                  min={20}
+                  max={140}
+                  display={`${Math.round(wrinkleRadius * 1000)}`}
+                  onChange={(v) => setWrinkleRadius(v / 1000)}
+                />
+                <EditSlider
+                  label="Độ mượt"
+                  value={Math.round(wrinkleStrength * 100)}
+                  min={15}
+                  max={100}
+                  display={`${Math.round(wrinkleStrength * 100)}%`}
+                  onChange={(v) => setWrinkleStrength(v / 100)}
+                />
+                <EditSlider
+                  label="Giữ cạnh nét"
+                  value={wrinkleTolerance}
+                  min={12}
+                  max={85}
+                  onChange={setWrinkleTolerance}
+                />
+                {activeStrokeCounts.wrinkle > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => clearStrokesByTool('wrinkle_smooth', 'xoá nhăn')}
+                    className="w-full inline-flex items-center justify-center gap-1.5 py-2 rounded-lg border border-red-500/25 bg-red-500/10 text-xs text-red-200 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Xoá {activeStrokeCounts.wrinkle} nét đã vẽ</span>
+                  </button>
+                )}
+              </div>
+            </>
+          )}
+
+          {tool === 'lip' && (
+            <>
+              <div className="rounded-xl border border-[#E5A93B]/30 bg-[#E5A93B]/[0.06] p-3 space-y-2.5">
+                <button
+                  type="button"
+                  data-testid="auto-lip-btn"
+                  disabled={batchBusy}
+                  onClick={() => void handleToggleAutoLip()}
+                  className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-3 rounded-lg bg-[#E5A93B] hover:bg-[#F0B84F] text-[#0B0B0C] text-xs font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  <Droplet className="w-3.5 h-3.5" />
+                  <span>
+                    {currentEdit.autoLipEnabled
+                      ? 'Đang bật Auto tô môi (Bấm để tắt)'
+                      : 'Auto tô môi'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="batch-auto-lip-btn"
+                  disabled={batchBusy || selectedCount === 0}
+                  onClick={() => void runBatchAutoLip()}
+                  className="w-full inline-flex items-center justify-center gap-1.5 py-2 rounded-lg border border-white/[0.12] bg-[#19191D] hover:bg-[#232329] text-[11px] font-medium text-[#F4F3EF] cursor-pointer disabled:opacity-45"
+                >
+                  <CopyCheck className="w-3.5 h-3.5 text-[#E5A93B]" />
+                  <span>Auto môi ({selectedCount} ảnh)</span>
+                </button>
+
+                <p className="text-[11px] text-[#A1A1AA] leading-relaxed">
+                  Tự dò vùng môi theo tỷ lệ đỏ tương đối với da má, loại trừ răng trắng và hoà trộn Soft-Light giữ vân môi tự nhiên.
+                </p>
+              </div>
+
+              <div className="space-y-2">
+                <div className="text-xs font-medium text-[#A1A1AA]">Chọn màu son</div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {LIP_COLOR_SWATCHES.map((sw) => {
+                    const active = lipColor.toLowerCase() === sw.hex.toLowerCase();
+                    return (
+                      <button
+                        key={sw.hex}
+                        type="button"
+                        data-testid={`lip-swatch-${sw.hex.replace('#', '')}`}
+                        onClick={() => updateLipColor(sw.hex)}
+                        className={`flex items-center gap-1.5 px-2 py-2 rounded-lg border text-[11px] cursor-pointer ${
+                          active
+                            ? 'bg-[#222228] border-[#E5A93B] text-[#F4F3EF]'
+                            : 'bg-[#19191D] border-white/[0.08] text-[#A1A1AA] hover:text-[#F4F3EF]'
+                        }`}
+                      >
+                        <span
+                          className="w-3.5 h-3.5 rounded-full shrink-0 border border-white/25 flex items-center justify-center"
+                          style={{ backgroundColor: sw.hex }}
+                        >
+                          {active && <Check className="w-2.5 h-2.5 text-white" />}
+                        </span>
+                        <span className="truncate">{sw.name}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <label className="flex items-center justify-between px-3 py-2 rounded-lg bg-[#19191D] border border-white/[0.08] text-xs text-[#D4D4D8] cursor-pointer">
+                  <span>Màu tuỳ chỉnh</span>
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono text-[11px] text-[#A1A1AA] uppercase">{lipColor}</span>
+                    <input
+                      type="color"
+                      value={lipColor}
+                      onChange={(e) => updateLipColor(e.target.value)}
+                      className="w-6 h-6 bg-transparent border-0 cursor-pointer"
+                    />
+                  </div>
+                </label>
+              </div>
+
+              <div className="space-y-3 pt-1 border-t border-white/[0.07]">
+                <EditSlider
+                  label="Độ đậm màu son"
+                  value={Math.round(lipOpacity * 100)}
+                  min={10}
+                  max={95}
+                  display={`${Math.round(lipOpacity * 100)}%`}
+                  onChange={(v) => updateLipOpacity(v / 100)}
+                />
+                <EditSlider
+                  label="Độ bóng tự nhiên"
+                  value={Math.round(lipGloss * 100)}
+                  min={0}
+                  max={100}
+                  display={`${Math.round(lipGloss * 100)}%`}
+                  onChange={(v) => updateLipGloss(v / 100)}
+                />
+                <div className="pt-1 border-t border-white/[0.06] space-y-2.5">
+                  <div className="text-[11px] font-semibold text-[#F6D58E]">
+                    Chỉnh cọ tô tay thêm
+                  </div>
+                  <EditSlider
+                    label="Cỡ cọ môi"
+                    value={Math.round(lipRadius * 1000)}
+                    min={6}
+                    max={60}
+                    display={`${Math.round(lipRadius * 1000)}`}
+                    onChange={(v) => setLipRadius(v / 1000)}
+                  />
+                </div>
+                {activeStrokeCounts.lip > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => clearStrokesByTool('lip_tint', 'tô môi')}
+                    className="w-full inline-flex items-center justify-center gap-1.5 py-2 rounded-lg border border-red-500/25 bg-red-500/10 text-xs text-red-200 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Xoá {activeStrokeCounts.lip} nét tô môi tay</span>
+                  </button>
+                )}
+              </div>
+            </>
+          )}
+
+          {tool === 'heal' && (
+            <div className="space-y-3.5">
+              <div className="rounded-xl border border-[#E5A93B]/30 bg-[#E5A93B]/[0.06] p-3 space-y-2.5">
+                <button
+                  type="button"
+                  data-testid="auto-spots-btn"
+                  disabled={autoSpotBusy || batchBusy}
+                  onClick={() => void handleAutoSpotsCurrent()}
+                  className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-3 rounded-lg bg-[#E5A93B] hover:bg-[#F0B84F] text-[#0B0B0C] text-xs font-semibold cursor-pointer disabled:opacity-55"
+                >
+                  <Wand2 className="w-3.5 h-3.5" />
+                  <span>{autoSpotBusy ? 'Đang quét mụn & vết…' : 'Auto xoá mụn & vết'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="batch-auto-spots-btn"
+                  disabled={batchBusy || selectedCount === 0}
+                  onClick={() => void runBatchAutoSpots()}
+                  className="w-full inline-flex items-center justify-center gap-1.5 py-2 rounded-lg border border-white/[0.12] bg-[#19191D] hover:bg-[#232329] text-[11px] font-medium text-[#F4F3EF] cursor-pointer disabled:opacity-45"
+                >
+                  <CopyCheck className="w-3.5 h-3.5 text-[#E5A93B]" />
+                  <span>Auto vết ({selectedCount} ảnh)</span>
+                </button>
+
+                <div className="pt-1 space-y-2.5">
+                  <EditSlider
+                    label="Độ nhạy quét mụn"
+                    value={autoSpotSensitivity}
+                    min={15}
+                    max={95}
+                    display={`${autoSpotSensitivity}`}
+                    onChange={setAutoSpotSensitivity}
+                  />
+                  <label className="flex items-center gap-2 text-xs text-[#D4D4D8] cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={autoSpotBackdropDust}
+                      onChange={(e) => setAutoSpotBackdropDust(e.target.checked)}
+                      className="accent-[#E5A93B]"
+                    />
+                    <span>Quét cả bụi trên phông</span>
+                  </label>
+                </div>
+
+                {activeStrokeCounts.autoHeal > 0 && (
+                  <button
+                    type="button"
+                    data-testid="clear-auto-spots-btn"
+                    onClick={() => {
+                      const remaining = currentEdit.strokes.filter(
+                        (s) => !s.id.startsWith('auto_spot_')
+                      );
+                      commitEdit({ ...clonePhotoEdit(currentEdit), strokes: remaining });
+                      onNotify(`Đã xoá ${activeStrokeCounts.autoHeal} điểm mụn auto.`, 'info');
+                    }}
+                    className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 text-[11px] text-amber-200 cursor-pointer"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    <span>Xoá {activeStrokeCounts.autoHeal} điểm auto</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="space-y-3 pt-1 border-t border-white/[0.07]">
+                <div className="text-xs font-semibold text-[#F6D58E]">
+                  Cọ chấm vết thủ công
+                </div>
+                <p className="text-[11px] text-[#A1A1AA] leading-relaxed">
+                  Chấm trực tiếp lên <strong className="text-[#F4F3EF]">mụn, vết thâm, bụi bẩn</strong> để tự vá bằng da sạch (giữ hạt da tự nhiên).
+                </p>
+                <EditSlider
+                  label="Cỡ cọ chấm vết"
+                  value={Math.round(healRadius * 1000)}
+                  min={6}
+                  max={80}
+                  display={`${Math.round(healRadius * 1000)}`}
+                  onChange={(v) => setHealRadius(v / 1000)}
+                />
+                <EditSlider
+                  label="Độ hoà trộn"
+                  value={Math.round(healStrength * 100)}
+                  min={25}
+                  max={100}
+                  display={`${Math.round(healStrength * 100)}%`}
+                  onChange={(v) => setHealStrength(v / 100)}
+                />
+                {activeStrokeCounts.heal > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => clearStrokesByTool('spot_heal', 'xoá vết')}
+                    className="w-full inline-flex items-center justify-center gap-1.5 py-2 rounded-lg border border-red-500/25 bg-red-500/10 text-xs text-red-200 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Xoá tất cả {activeStrokeCounts.heal} điểm đã vá</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Docked Batch Export Footer (With / Without Watermark) */}
+        <div className="shrink-0 p-3.5 border-t border-white/[0.1] bg-[#0D0D10] space-y-2.5">
+          <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-[#16161A] border border-white/[0.08]">
+            <button
+              type="button"
+              data-testid="edit-wm-on"
+              onClick={() => onChangeIncludeWatermark(true)}
+              className={`py-1.5 rounded-md text-[11px] font-semibold cursor-pointer transition-colors ${
+                includeWatermark
+                  ? 'bg-[#E5A93B] text-[#0B0B0C]'
+                  : 'text-[#A1A1AA] hover:text-[#F4F3EF]'
+              }`}
+            >
+              Chèn Watermark
+            </button>
+            <button
+              type="button"
+              data-testid="edit-wm-off"
+              onClick={() => onChangeIncludeWatermark(false)}
+              className={`py-1.5 rounded-md text-[11px] font-semibold cursor-pointer transition-colors ${
+                !includeWatermark
+                  ? 'bg-[#E5A93B] text-[#0B0B0C]'
+                  : 'text-[#A1A1AA] hover:text-[#F4F3EF]'
+              }`}
+            >
+              Không chèn
+            </button>
+          </div>
+
+          <div className="grid grid-cols-3 gap-1.5">
+            <button
+              type="button"
+              disabled={selectedCount === 0 || exportBusy || batchBusy}
+              onClick={onOpenLocalSave}
+              className="inline-flex items-center justify-center gap-1 py-2 px-2 rounded-lg bg-[#19191D] hover:bg-[#232329] border border-white/[0.1] text-[11px] font-medium text-[#F4F3EF] cursor-pointer disabled:opacity-40 whitespace-nowrap"
+            >
+              <HardDriveDownload className="w-3.5 h-3.5 text-[#E5A93B] shrink-0" />
+              <span>Lưu ({selectedCount})</span>
+            </button>
+            <button
+              type="button"
+              data-testid="edit-export-zip-btn"
+              disabled={selectedCount === 0 || exportBusy || batchBusy}
+              onClick={onQuickDownloadZip}
+              className="inline-flex items-center justify-center gap-1 py-2 px-2 rounded-lg bg-[#E5A93B] hover:bg-[#F0B84F] text-[11px] font-semibold text-[#0B0B0C] cursor-pointer disabled:opacity-40 whitespace-nowrap"
+            >
+              <FolderArchive className="w-3.5 h-3.5 shrink-0" />
+              <span>ZIP ({selectedCount})</span>
+            </button>
+            <button
+              type="button"
+              disabled={selectedCount === 0 || exportBusy || batchBusy}
+              onClick={onQuickExportDrive}
+              className="inline-flex items-center justify-center gap-1 py-2 px-2 rounded-lg bg-[#19191D] hover:bg-[#232329] border border-white/[0.1] text-[11px] font-medium text-[#F4F3EF] cursor-pointer disabled:opacity-40 whitespace-nowrap"
+            >
+              <CloudUpload className="w-3.5 h-3.5 text-[#E5A93B] shrink-0" />
+              <span>Drive</span>
+            </button>
+          </div>
+
+          <div className="text-[10px] text-[#71717A] text-center leading-tight">
+            {includeWatermark
+              ? 'Xuất ảnh đã sửa + Watermark + Anti-AI'
+              : 'Chỉ xuất ảnh đã sửa + Resize (không chèn dấu)'}
+          </div>
+        </div>
+      </aside>
+    </div>
+  );
+}
+
+function EditSlider({
+  label,
+  value,
+  min,
+  max,
+  step = 1,
+  display,
+  onChange,
+}: {
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  step?: number;
+  display?: string;
+  onChange: (value: number) => void;
+}) {
+  return (
+    <div className="space-y-1">
+      <div className="flex items-center justify-between text-xs">
+        <span className="text-[#A1A1AA]">{label}</span>
+        <span className="font-mono text-[11px] tabular-nums text-[#E4E4E7]">
+          {display ?? (value > 0 ? `+${value}` : `${value}`)}
+        </span>
+      </div>
+      <input
+        type="range"
+        min={min}
+        max={max}
+        step={step}
+        value={value}
+        onChange={(e) => onChange(Number(e.target.value))}
+        className="w-full accent-[#E5A93B] cursor-pointer"
+      />
+    </div>
+  );
+}

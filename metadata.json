@@ -1,0 +1,8 @@
+{
+  "name": "Remix Remix LOGO CHINH",
+  "description": "Phần mềm đóng dấu watermark chéo ảnh, bảo vệ bản quyền và tạo trang duyệt ảnh gửi khách hàng an toàn.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
