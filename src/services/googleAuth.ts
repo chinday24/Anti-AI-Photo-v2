@@ -783,6 +783,8 @@ export async function googleSignIn(options?: {
       });
       setInMemoryToken(tokenResult.accessToken, tokenResult.expiresIn);
       const profile = await fetchDriveAccountProfile(tokenResult.accessToken, options?.loginHint);
+      // Avoid a previously persisted Firebase identity overriding the selected Drive account.
+      await auth.signOut().catch(() => undefined);
       saveStoredGisProfile(profile);
       setDriveGrantedFlag(true, profile.email);
       saveGoogleAccount(profile);
