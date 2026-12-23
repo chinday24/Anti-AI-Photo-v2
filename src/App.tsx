@@ -201,6 +201,13 @@ function loadSavedWatermark(): WatermarkConfig {
     const parsed = JSON.parse(raw) as Partial<WatermarkConfig>;
     if (!parsed || typeof parsed !== 'object') return DEFAULT_WATERMARK;
     const merged: WatermarkConfig = { ...DEFAULT_WATERMARK, ...parsed };
+    // Installs that still hold an old built-in brand text move to the new default
+    if (/^© (STUDIO MINH ANH|HaHaHiHi STUDIO)$/.test(merged.text)) {
+      merged.text = DEFAULT_WATERMARK.text;
+    }
+    if (/^© (Studio Minh Anh|HaHaHiHi STUDIO) · Chưa cấp phép in ấn$/.test(merged.cornerText)) {
+      merged.cornerText = DEFAULT_WATERMARK.cornerText;
+    }
     merged.contentMode = VALID_CONTENT_MODES.has(merged.contentMode) ? merged.contentMode : DEFAULT_WATERMARK.contentMode;
     merged.pattern = VALID_PATTERN_MODES.has(merged.pattern) ? merged.pattern : DEFAULT_WATERMARK.pattern;
     merged.gridStyle = VALID_GRID_STYLES.has(merged.gridStyle) ? merged.gridStyle : DEFAULT_WATERMARK.gridStyle;
@@ -432,7 +439,13 @@ export default function App() {
   const [album, setAlbum] = useState<AlbumMeta>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_ALBUM_KEY);
-      if (saved) return { ...DEFAULT_ALBUM, ...JSON.parse(saved) };
+      if (saved) {
+        const album = { ...DEFAULT_ALBUM, ...JSON.parse(saved) };
+        if (/^(Studio Minh Anh|HaHaHiHi STUDIO)$/.test(album.studioName)) {
+          album.studioName = DEFAULT_ALBUM.studioName;
+        }
+        return album;
+      }
     } catch {
       // ignore storage errors
     }
