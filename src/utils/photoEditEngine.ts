@@ -90,6 +90,7 @@ export async function autoDetectPhotoBorderCrop(
   if (!ctx) return { ...FULL_CROP };
 
   drawOrientedSource(ctx, img, srcW, srcH, rotation, flipX, dw, dh);
+  img.src = ''; // free the decoded original right away
   const imgData = ctx.getImageData(0, 0, dw, dh);
   const crop = detectAutoTrimBounds(imgData.data, dw, dh, tolerance, marginPct);
   canvas.width = 0;
@@ -132,6 +133,7 @@ export async function autoAnalyzePhotoColor(
   ctx.save();
   ctx.translate(-Math.round(safeCrop.x * ow), -Math.round(safeCrop.y * oh));
   drawOrientedSource(ctx, img, srcW, srcH, rotation, flipX, ow, oh);
+  img.src = ''; // free the decoded original right away
   ctx.restore();
 
   const imgData = ctx.getImageData(0, 0, dw, dh);

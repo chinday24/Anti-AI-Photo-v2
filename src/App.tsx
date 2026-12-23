@@ -2167,6 +2167,7 @@ export default function App() {
                 }
                 done++;
                 onProgress?.(done, targets.length);
+                await new Promise((r) => window.setTimeout(r, 0));
               }
               setPhotos((prev) =>
                 prev.map((p) => {
@@ -2199,6 +2200,7 @@ export default function App() {
                 }
                 done++;
                 onProgress?.(done, targets.length);
+                await new Promise((r) => window.setTimeout(r, 0));
               }
               setPhotos((prev) =>
                 prev.map((p) => {
@@ -2237,6 +2239,7 @@ export default function App() {
                 }
                 done++;
                 onProgress?.(done, targets.length);
+                await new Promise((r) => window.setTimeout(r, 0));
               }
               setPhotos((prev) =>
                 prev.map((p) => {
@@ -2285,6 +2288,7 @@ export default function App() {
                 }
                 done++;
                 onProgress?.(done, targets.length);
+                await new Promise((r) => window.setTimeout(r, 0));
               }
               setPhotos((prev) =>
                 prev.map((p) => {

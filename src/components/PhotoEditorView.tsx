@@ -54,6 +54,7 @@ import {
   isCropModified,
   LIP_COLOR_SWATCHES,
 } from '../utils/photoEditLogic';
+import { Thumbnail } from './Thumbnail';
 
 export type EditorTool = 'crop' | 'color' | 'wrinkle' | 'lip' | 'heal';
 
@@ -856,31 +857,6 @@ export function PhotoEditorView({
         }}
       />
 
-      {/* Left Tool Rail */}
-      <div className="flex lg:flex-col shrink-0 lg:w-[82px] gap-1 p-2 border-b lg:border-b-0 lg:border-r border-white/[0.08] bg-[#0E0E10] overflow-x-auto">
-        {TOOLS.map((item) => {
-          const Icon = item.icon;
-          const active = tool === item.id;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              data-testid={`edit-tool-${item.id}`}
-              onClick={() => setTool(item.id)}
-              title={`${item.label} (${item.hint})`}
-              className={`flex flex-col items-center justify-center gap-1 px-2 py-2.5 rounded-xl text-[11px] font-medium transition-all cursor-pointer shrink-0 whitespace-nowrap border ${
-                active
-                  ? 'bg-[#E5A93B]/15 border-[#E5A93B]/45 text-[#F6D58E]'
-                  : 'bg-transparent border-transparent text-[#A1A1AA] hover:text-[#F4F3EF] hover:bg-white/[0.04]'
-              }`}
-            >
-              <Icon className="w-4 h-4 shrink-0" />
-              <span>{item.short}</span>
-            </button>
-          );
-        })}
-      </div>
-
       {/* Center Stage + Bottom Batch Strip */}
       <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
         {/* Stage Header Bar */}
@@ -1099,12 +1075,7 @@ export function PhotoEditorView({
                         : 'border-white/[0.06] opacity-55 hover:opacity-90'
                   }`}
                 >
-                  <img
-                    src={p.src}
-                    alt={p.name}
-                    className="w-full h-full object-cover"
-                    loading="lazy"
-                  />
+                  <Thumbnail src={p.src} alt={p.name} className="w-full h-full object-cover" />
                   {/* Selection checkbox */}
                   <button
                     type="button"
@@ -1148,6 +1119,30 @@ export function PhotoEditorView({
           <span className="text-[10px] font-mono text-[#71717A] uppercase">
             Phím {TOOLS.find((t) => t.id === tool)?.hint}
           </span>
+        </div>
+
+        <div className="grid grid-cols-5 gap-1 p-2 border-b border-white/[0.08] bg-[#0E0E10]">
+          {TOOLS.map((item) => {
+            const Icon = item.icon;
+            const active = tool === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                data-testid={`edit-tool-${item.id}`}
+                onClick={() => setTool(item.id)}
+                title={`${item.label} (${item.hint})`}
+                className={`flex flex-col items-center justify-center gap-1 py-2 rounded-lg text-[10px] font-medium transition-colors cursor-pointer whitespace-nowrap border ${
+                  active
+                    ? 'bg-[#E5A93B]/15 border-[#E5A93B]/45 text-[#F6D58E]'
+                    : 'bg-transparent border-transparent text-[#A1A1AA] hover:text-[#F4F3EF] hover:bg-white/[0.04]'
+                }`}
+              >
+                <Icon className="w-4 h-4 shrink-0" />
+                <span>{item.short}</span>
+              </button>
+            );
+          })}
         </div>
 
         {/* Live batch progress bar */}

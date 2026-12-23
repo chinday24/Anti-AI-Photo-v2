@@ -13,6 +13,7 @@ import {
   Upload,
 } from 'lucide-react';
 import type { PhotoItem } from '../types/studio';
+import { Thumbnail } from './Thumbnail';
 
 export interface IncomingPhotoFile {
   file?: File;
@@ -128,13 +129,9 @@ export function Filmstrip({
         }`}
       >
         <div className="relative aspect-[4/3] bg-[#0B0B0C] overflow-hidden">
-          <img
+          <Thumbnail
             src={photo.src}
             alt={photo.name}
-            loading="lazy"
-            decoding="async"
-            referrerPolicy="no-referrer"
-            draggable={false}
             className="w-full h-full object-cover select-none"
           />
           <button
