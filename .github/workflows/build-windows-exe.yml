@@ -26,6 +26,10 @@ jobs:
           npm run build
           npx electron-builder --win --config electron-builder.yml --publish never
 
+      - name: Mở thử phần mềm đã đóng gói
+        timeout-minutes: 5
+        run: node scripts/smoke-test.mjs
+
       - name: Tải file EXE lên mục kết quả
         uses: actions/upload-artifact@v4
         with:
