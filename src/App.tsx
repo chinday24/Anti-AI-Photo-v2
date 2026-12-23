@@ -677,8 +677,27 @@ export default function App() {
           notify('License Key đã được Admin mở khoá!', 'success');
         }
       },
-      () => {
-        // Non-fatal offline/network listener errors are logged inside licenseService
+      (error) => {
+        // Fail closed when the live license subscription is denied or terminates.
+        // Firestore retries transient network interruptions internally; terminal
+        // listener errors must never leave a previously cached license usable.
+        const current = activeLicenseRef.current;
+        if (current) {
+          const blocked: CachedLicenseState = {
+            ...current,
+            status: 'revoked',
+            lastCheckedAtMs: Date.now(),
+          };
+          setActiveLicense(blocked);
+          setClockTickMs(Date.now());
+          abortActiveOutputs();
+          const message =
+            'Không thể xác minh trạng thái bản quyền trực tiếp với máy chủ. Phần mềm đã tạm khóa chức năng xuất ảnh để bảo vệ bản quyền. Vui lòng kiểm tra kết nối hoặc liên hệ Admin.';
+          setLicenseError(message);
+          setLicenseModalOpen(true);
+          notify(message, 'warn');
+        }
+        console.error('[License realtime] Subscription stopped:', error);
       }
     );
   }, [activeLicenseKey, activeLicenseDeviceId, abortActiveOutputs, notify]);
