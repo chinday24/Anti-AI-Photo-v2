@@ -1093,17 +1093,23 @@ export async function renderProtectedCanvas(
           oCtx.clearRect(0, 0, imgW, imgH);
           drawStampsOnto(oCtx, 0, 0);
 
-          const strength = Math.max(0.2, Math.min(1, wm.avoidFaceClearStrength ?? 0.96));
+          const userStrength = Math.max(0.2, Math.min(1, wm.avoidFaceClearStrength ?? 0.96));
+          // Core is cleared (almost) fully so no faint watermark remains on the face itself
+          const strength = 1 - (1 - userStrength) * 0.05;
           const feather = Math.max(0.08, Math.min(0.92, wm.avoidFaceFeather ?? 0.55));
-          const innerStop = Math.max(0.05, 1 - feather);
+          // The detected face edge sits at ~1/padding (~78%) of the zone radius, so the fully
+          // cleared core must reach at least that far; feathering only happens outside the face.
+          // Keep the fully-cleared core out to 90–96% so the fade happens well outside the face.
+          const innerStop = Math.min(0.96, Math.max(0.9, 1 - feather * 0.12));
 
           // Smooth tilted elliptical cutout for EVERY detected face (up to 12 people)
           oCtx.globalCompositeOperation = 'destination-out';
           for (const zone of zonesToMask) {
             const cx = Math.max(0, Math.min(1, zone.x)) * imgW;
             const cy = Math.max(0, Math.min(1, zone.y)) * imgH;
-            const rx = Math.max(12, Math.max(0.04, Math.min(0.48, zone.rx)) * imgW);
-            const ry = Math.max(12, Math.max(0.04, Math.min(0.48, zone.ry)) * imgH);
+            // Extra 10% so the cutout fully covers the face edge, hairline and chin
+            const rx = Math.max(12, Math.max(0.04, Math.min(0.48, zone.rx)) * imgW * 1.2);
+            const ry = Math.max(12, Math.max(0.04, Math.min(0.48, zone.ry)) * imgH * 1.2);
 
             oCtx.save();
             oCtx.translate(cx, cy);
