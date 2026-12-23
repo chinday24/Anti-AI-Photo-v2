@@ -6,6 +6,7 @@ import {
   onAuthStateChanged,
   setPersistence,
   signInWithPopup,
+  signOut,
   type User,
 } from 'firebase/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
@@ -761,9 +762,21 @@ export async function googleSignIn(options?: {
   try {
     isSigningIn = true;
 
-    // Always use Firebase Auth popup first (including Electron localhost):
+    // Desktop app (http://localhost): sign in directly with the OAuth Client ID above.
+    // It belongs to the admin Cloud project, so the Firebase popup is not used here.
+    if (isLocalhostOrigin()) {
+      const direct = await gisDirectSignIn({
+        forceConsent,
+        forceAccountPicker,
+        loginHint: options?.loginHint,
+      });
+      if (auth.currentUser) await signOut(auth).catch(() => {});
+      return direct;
+    }
+
+    // Web: use Firebase Auth popup first:
     // Firebase routes OAuth via https://<project>.firebaseapp.com/__/auth/handler where
-    // localhost is authorized by default, avoiding Google Cloud Error 400: origin_mismatch.
+    // the handler domain is already authorized, avoiding Google Cloud Error 400: origin_mismatch.
     const provider = buildGoogleProvider({
       forceConsent,
       forceAccountPicker,
@@ -872,8 +885,8 @@ export function formatGoogleAuthError(err: unknown): AuthNotice {
       }
       return {
         code,
-        message: `Địa chỉ "${origin || hostname}" chưa được cấp phép trong Google Cloud OAuth Client. Hãy mở Credentials của project ${firebaseConfig.projectId}, chọn OAuth 2.0 Client ID và thêm "${origin || `http://${hostname}`}" vào mục Authorized JavaScript origins.`,
-        actionUrl: `https://console.cloud.google.com/apis/credentials?project=${firebaseConfig.projectId}`,
+        message: `Địa chỉ "${origin || hostname}" chưa được cấp phép trong Google Cloud OAuth Client. Hãy mở Credentials của project pts, chọn OAuth 2.0 Client ID và thêm "${origin || `http://${hostname}`}" vào mục Authorized JavaScript origins.`,
+        actionUrl: `https://console.cloud.google.com/apis/credentials?project=gen-lang-client-0253106927`,
         actionLabel: 'Mở Google Cloud Credentials',
       };
     }
@@ -923,8 +936,8 @@ export function formatGoogleAuthError(err: unknown): AuthNotice {
           typeof window !== 'undefined' ? window.location.origin : hostname;
         return {
           code: code || 'gis/origin-mismatch',
-          message: `Địa chỉ "${origin}" chưa được thêm vào Authorized JavaScript origins của Google Cloud project ${firebaseConfig.projectId}. Hãy thêm địa chỉ này rồi đăng nhập lại.`,
-          actionUrl: `https://console.cloud.google.com/apis/credentials?project=${firebaseConfig.projectId}`,
+          message: `Địa chỉ "${origin}" chưa được thêm vào Authorized JavaScript origins của Google Cloud project pts. Hãy thêm địa chỉ này rồi đăng nhập lại.`,
+          actionUrl: `https://console.cloud.google.com/apis/credentials?project=gen-lang-client-0253106927`,
           actionLabel: 'Mở Google Cloud Credentials',
         };
       }
