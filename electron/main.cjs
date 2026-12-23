@@ -445,7 +445,7 @@ ipcMain.handle('desktop:google-oauth-sign-in', async (event, options = {}) => {
       authorize.searchParams.set('code_challenge_method', 'S256');
       authorize.searchParams.set('state', state);
       authorize.searchParams.set('access_type', 'offline');
-      authorize.searchParams.set('prompt', options.forceConsent ? 'consent select_account' : 'select_account');
+      authorize.searchParams.set('prompt', (options.forceConsent || options.forceAccountPicker || !readGoogleRefreshToken()) ? 'consent select_account' : 'select_account');
       if (options.loginHint) authorize.searchParams.set('login_hint', String(options.loginHint));
       try { await shell.openExternal(authorize.toString()); }
       catch { finish(new Error('Không mở được trình duyệt mặc định để đăng nhập Google.')); }
