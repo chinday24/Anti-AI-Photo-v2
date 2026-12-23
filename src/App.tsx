@@ -57,6 +57,7 @@ import {
   clearCachedLicense,
   getCachedLicense,
   getCachedTrial,
+  saveCachedTrial,
   getHighWaterMarkMs,
   initOrSyncTrial,
   revalidateCachedLicense,
