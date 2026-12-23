@@ -39,6 +39,10 @@ interface MeasuredSample {
   width: number;
   height: number;
   ext: string;
+  /** measureKey this sample was encoded with */
+  key: string;
+  /** quick estimate for the same settings — used to rescale while re-measuring */
+  quickBytes: number;
 }
 
 // Small numeric-only LRU cache so switching tabs never re-encodes the sample photo
@@ -141,6 +145,7 @@ export function ResizeControls({
 
     const cached = sampleMeasureCache.get(measureKey);
     if (cached) {
+      activeKeyRef.current = measureKey; // drop any older in-flight result
       setMeasured(cached);
       setMeasuring(false);
       return;
@@ -161,6 +166,12 @@ export function ResizeControls({
           width: res.width,
           height: res.height,
           ext: res.ext,
+          key: measureKey,
+          quickBytes: estimateOutputBytesQuick(
+            samplePhoto,
+            protection,
+            effectiveOverrideFormat
+          ).estimatedBytes,
         };
         setSampleCache(measureKey, entry);
         setMeasured(entry);
@@ -188,9 +199,32 @@ export function ResizeControls({
       protection,
       effectiveOverrideFormat
     );
-    const outBytes = measured?.bytes ?? quick.estimatedBytes;
-    const outW = measured?.width || quick.estWidth;
-    const outH = measured?.height || quick.estHeight;
+    // `measured` may belong to the previous settings while the new encode runs.
+    // Exact match -> real size. Same photo, other settings -> rescale the real
+    // measurement by how the quick model moved, so quality/size changes show
+    // instantly. Otherwise fall back to the quick model.
+    const isFresh = Boolean(measured && measured.key === measureKey);
+    const samePhotoStale =
+      !isFresh &&
+      measured !== null &&
+      measured.quickBytes > 0 &&
+      measured.key.startsWith(`${samplePhoto.id}::`);
+    const outBytes = isFresh
+      ? measured!.bytes
+      : samePhotoStale
+        ? Math.max(
+            8 * 1024,
+            Math.round(measured!.bytes * (quick.estimatedBytes / measured!.quickBytes))
+          )
+        : quick.estimatedBytes;
+    const outW =
+      (isFresh ? measured!.width : quick.estWidth) ||
+      (samePhotoStale ? measured!.width : 0) ||
+      quick.estWidth;
+    const outH =
+      (isFresh ? measured!.height : quick.estHeight) ||
+      (samePhotoStale ? measured!.height : 0) ||
+      quick.estHeight;
     const origBytes = samplePhoto.originalSizeBytes || 0;
     const deltaPct =
       origBytes > 0 ? Math.round(((outBytes - origBytes) / origBytes) * 100) : null;
@@ -228,9 +262,9 @@ export function ResizeControls({
       batchEstBytes,
       batchDeltaBytes,
       barPct,
-      isMeasured: Boolean(measured),
+      isMeasured: isFresh,
       extLabel: (
-        measured?.ext ??
+        (isFresh ? measured?.ext : undefined) ??
         ((effectiveOverrideFormat ?? protection.format) === 'image/webp'
           ? 'webp'
           : (effectiveOverrideFormat ?? protection.format) === 'image/png'
@@ -238,7 +272,7 @@ export function ResizeControls({
             : 'jpg')
       ).toUpperCase(),
     };
-  }, [samplePhoto, targetPhotos, protection, effectiveOverrideFormat, measured]);
+  }, [samplePhoto, targetPhotos, protection, effectiveOverrideFormat, measured, measureKey]);
 
   return (
     <div className="space-y-3">

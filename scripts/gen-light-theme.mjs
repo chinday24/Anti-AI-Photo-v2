@@ -281,6 +281,25 @@ html[data-theme="light"] input[type="range"].tone-slider:focus-visible::-webkit-
 html[data-theme="light"] input[type="range"].tone-slider:focus-visible::-moz-range-thumb {
   box-shadow: 0 0 0 4px rgba(37, 99, 235, 0.25);
 }
+
+/* ---- Output action bar (bottom-right): white card instead of navy strip ---- */
+html[data-theme="light"] .output-bar {
+  background-color: #f8fafc;
+  border-color: #e2e8f0;
+}
+html[data-theme="light"] .output-bar-card {
+  background-color: #ffffff;
+  border-color: #e2e8f0;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 8px 24px -12px rgba(15, 23, 42, 0.18);
+}
+html[data-theme="light"] .output-bar-cancel {
+  border-color: #fecaca;
+  color: #dc2626;
+}
+html[data-theme="light"] .output-bar-cancel:not(:disabled):hover {
+  background-color: #fef2f2;
+  border-color: #fca5a5;
+}
 `;
 
 fs.writeFileSync(OUT, css);

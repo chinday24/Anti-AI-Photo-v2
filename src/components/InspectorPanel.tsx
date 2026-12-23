@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { STORAGE_INSPECTOR_PREFS_KEY } from '../services/settingsPersist';
 import {
   BookmarkPlus,
@@ -58,6 +58,8 @@ interface InspectorPanelProps {
   targetPhotos?: PhotoItem[];
   onOpenExportView: () => void;
   onNotify: (msg: string, kind?: 'info' | 'success' | 'warn') => void;
+  /** Pinned below the scroll area (bottom-right of the workspace). */
+  footer?: ReactNode;
 }
 
 const PATTERN_OPTIONS: Array<{ id: PatternMode; label: string }> = [
@@ -130,6 +132,7 @@ export function InspectorPanel({
   targetPhotos,
   onOpenExportView,
   onNotify,
+  footer,
 }: InspectorPanelProps) {
   const [tab, setTab] = useState<'watermark' | 'antiai' | 'export'>(
     () => loadInspectorPrefs().tab
@@ -1779,6 +1782,7 @@ export function InspectorPanel({
           </>
         )}
       </div>
+      {footer}
     </aside>
   );
 }

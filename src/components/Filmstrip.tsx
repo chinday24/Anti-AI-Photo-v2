@@ -5,9 +5,7 @@ import {
   ClipboardPaste,
   FileImage,
   Folder,
-  FolderOutput,
   FolderUp,
-  HardDrive,
   Heart,
   Trash2,
   Upload,
@@ -35,7 +33,6 @@ export interface IncomingPhotoFile {
 interface FilmstripProps {
   photos: PhotoItem[];
   activeId: string | null;
-  zipBusy: boolean;
   onSelect: (id: string) => void;
   onAddFiles: (items: FileList | File[] | IncomingPhotoFile[]) => void;
   onPickFolderDirect?: () => void;
@@ -44,14 +41,11 @@ interface FilmstripProps {
   onRemove: (id: string) => void;
   onRemoveSelected: () => void;
   onSelectAllExport: (selected: boolean) => void;
-  onOpenLocalSave?: () => void;
-  onQuickBatchExport: () => void;
 }
 
 export function Filmstrip({
   photos,
   activeId,
-  zipBusy,
   onSelect,
   onAddFiles,
   onPickFolderDirect,
@@ -60,8 +54,6 @@ export function Filmstrip({
   onRemove,
   onRemoveSelected,
   onSelectAllExport,
-  onOpenLocalSave,
-  onQuickBatchExport,
 }: FilmstripProps) {
   const singleInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
@@ -450,34 +442,7 @@ export function Filmstrip({
           </>
         )}
       </div>
-
-      {/* Sticky quick save & Drive export footer */}
-      <div className="p-3 border-t border-white/[0.08] bg-[#0E0E10] space-y-2">
-        {onOpenLocalSave && (
-          <button
-            type="button"
-            disabled={zipBusy || exportCount === 0}
-            onClick={onOpenLocalSave}
-            className="w-full inline-flex items-center justify-center gap-2 py-2 px-3 rounded-lg bg-[#1C1C22] hover:bg-[#26262E] border border-white/[0.14] disabled:opacity-45 text-[#F4F3EF] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
-          >
-            <FolderOutput className="w-3.5 h-3.5 text-[#E5A93B]" />
-            <span>Lưu về máy ({exportCount})</span>
-          </button>
-        )}
-        <button
-          type="button"
-          disabled={zipBusy || exportCount === 0}
-          onClick={onQuickBatchExport}
-          className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-3 rounded-lg bg-[#E5A93B] hover:bg-[#F0B84F] disabled:opacity-45 text-[#0B0B0C] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
-        >
-          <HardDrive className="w-3.5 h-3.5" />
-          <span>
-            {zipBusy
-              ? 'Đang tải lên Drive...'
-              : `Xuất Drive (${exportCount})`}
-          </span>
-        </button>
-      </div>
+      {/* Save / Drive export / cancel actions live in OutputActionBar (bottom-right). */}
     </aside>
   );
 }

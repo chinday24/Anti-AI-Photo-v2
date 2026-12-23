@@ -28,6 +28,7 @@ import { CanvasStage } from './components/CanvasStage';
 import { DriveManagerView } from './components/DriveManagerView';
 import { ExportView } from './components/ExportView';
 import { Filmstrip, type IncomingPhotoFile } from './components/Filmstrip';
+import { OutputActionBar } from './components/OutputActionBar';
 import { InspectorPanel } from './components/InspectorPanel';
 import { LicenseKeyModal } from './components/LicenseKeyModal';
 import { LocalSaveView } from './components/LocalSaveView';
@@ -2580,7 +2581,6 @@ export default function App() {
             <Filmstrip
               photos={photos}
               activeId={activePhotoId}
-              zipBusy={Boolean(driveProgress || localProgress)}
               onSelect={setActivePhotoId}
               onAddFiles={handleAddFiles}
               onPickFolderDirect={
@@ -2595,8 +2595,6 @@ export default function App() {
               onRemove={handleRemovePhoto}
               onRemoveSelected={handleRemoveSelectedPhotos}
               onSelectAllExport={handleSelectAllExport}
-              onOpenLocalSave={() => setActiveView('local')}
-              onQuickBatchExport={handleExportToDrive}
             />
             <CanvasStage
               photo={activePhoto}
@@ -2640,6 +2638,21 @@ export default function App() {
               targetPhotos={photos.filter((p) => p.selectedForExport)}
               onOpenExportView={() => setActiveView('export')}
               onNotify={notify}
+              footer={
+                <OutputActionBar
+                  selectedCount={photos.reduce((n, p) => n + (p.selectedForExport ? 1 : 0), 0)}
+                  totalCount={photos.length}
+                  busyKind={driveProgress ? 'drive' : localProgress ? 'local' : null}
+                  progress={driveProgress ?? localProgress}
+                  onSaveLocal={() => setActiveView('local')}
+                  onExportDrive={() => void handleExportToDrive()}
+                  onCancelJob={() => {
+                    if (driveProgress) handleCancelExport();
+                    else if (localProgress) handleCancelLocalSave();
+                  }}
+                  onClearSelection={() => handleSelectAllExport(false)}
+                />
+              }
             />
           </>
         )}
