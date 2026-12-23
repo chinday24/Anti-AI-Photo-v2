@@ -778,6 +778,7 @@ export async function googleSignIn(options?: {
       const tokenResult = await desktop.googleOAuthSignIn({
         clientId: desktopClientId,
         forceConsent,
+        forceAccountPicker,
         loginHint: forceAccountPicker ? undefined : options?.loginHint,
       });
       setInMemoryToken(tokenResult.accessToken, tokenResult.expiresIn);
