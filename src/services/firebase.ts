@@ -1,4 +1,4 @@
-import { initializeApp } from 'firebase/app';
+import { getApp, getApps, initializeApp } from 'firebase/app';
 import { getAuth } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import licensingConfig from '../../firebase-licensing-config.json';
@@ -8,6 +8,15 @@ import licensingConfig from '../../firebase-licensing-config.json';
 const licensingApp = initializeApp(licensingConfig, 'licensing');
 export const licensingAuth = getAuth(licensingApp);
 export const db = getFirestore(licensingApp, licensingConfig.firestoreDatabaseId);
+
+// Secondary Auth instance used only to create sub-admin accounts, so that the
+// currently signed-in Super Admin session in `licensingAuth` is not replaced.
+const SECONDARY_APP_NAME = 'licensing-account-creator';
+export function getSecondaryAuth() {
+  const existing = getApps().find((a) => a.name === SECONDARY_APP_NAME);
+  const app = existing ?? initializeApp(licensingConfig, SECONDARY_APP_NAME);
+  return getAuth(existing ? getApp(SECONDARY_APP_NAME) : app);
+}
 
 export enum OperationType {
   CREATE = 'create',

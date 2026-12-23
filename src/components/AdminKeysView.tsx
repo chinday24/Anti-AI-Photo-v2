@@ -9,6 +9,7 @@ import {
   Infinity as InfinityIcon,
   KeyRound,
   Lock,
+  Mail,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -23,6 +24,7 @@ import {
 } from 'lucide-react';
 import {
   addAdminUser,
+  createAdminAccountWithPassword,
   createLicenseKeys,
   deleteLicenseKey,
   deleteTrialRecord,
@@ -38,6 +40,7 @@ import {
   removeAdminUser,
   resetLicenseDevices,
   resetTrialOneHour,
+  sendAdminPasswordReset,
   setLicenseLifetime,
   setLicenseStatus,
   setTrialBlocked,
@@ -55,10 +58,14 @@ interface AdminKeysViewProps {
   isAdmin: boolean;
   isSuperAdmin: boolean;
   adminEmail: string | null;
+  adminEmailVerified: boolean;
   adminUid: string | null;
   adminBusy: boolean;
   adminError: string | null;
   onAdminSignIn: () => Promise<void>;
+  onAdminPasswordSignIn: (email: string, password: string) => Promise<void>;
+  onAdminPasswordReset: (email: string) => Promise<void>;
+  onResendVerification: () => Promise<void>;
   onAdminSignOut: () => Promise<void>;
   onBackToStudio: () => void;
   onNotify: (message: string, kind?: 'info' | 'success' | 'warn') => void;
@@ -81,14 +88,22 @@ export function AdminKeysView({
   isAdmin,
   isSuperAdmin,
   adminEmail,
+  adminEmailVerified,
   adminUid,
   adminBusy,
   adminError,
   onAdminSignIn,
+  onAdminPasswordSignIn,
+  onAdminPasswordReset,
+  onResendVerification,
   onAdminSignOut,
   onBackToStudio,
   onNotify,
 }: AdminKeysViewProps) {
+  // Email + password login form
+  const [loginEmail, setLoginEmail] = useState('');
+  const [loginPassword, setLoginPassword] = useState('');
+
   const [activeTab, setActiveTab] = useState<AdminTab>('keys');
   const [licenses, setLicenses] = useState<LicenseRecord[]>([]);
   const [trials, setTrials] = useState<TrialRecord[]>([]);
@@ -126,6 +141,7 @@ export function AdminKeysView({
   // Custom extend modal/popover
   const [extendTarget, setExtendTarget] = useState<LicenseRecord | null>(null);
   const [extendDaysInput, setExtendDaysInput] = useState('30');
+  const [extendMode, setExtendMode] = useState<'add' | 'subtract'>('add');
 
   // Edit note modal
   const [editTarget, setEditTarget] = useState<LicenseRecord | null>(null);
@@ -140,6 +156,8 @@ export function AdminKeysView({
   const [adminUsers, setAdminUsers] = useState<AdminUserRecord[]>([]);
   const [newAdminUid, setNewAdminUid] = useState('');
   const [newAdminEmail, setNewAdminEmail] = useState('');
+  const [newAdminPassword, setNewAdminPassword] = useState('');
+  const [adminFormMode, setAdminFormMode] = useState<'password' | 'uid'>('password');
   const [adminActionBusy, setAdminActionBusy] = useState(false);
 
   const loadLicenses = useCallback(async () => {
@@ -325,9 +343,14 @@ export function AdminKeysView({
       setTrials((prev) =>
         prev.map((item) => (item.machineId === record.machineId ? updated : item))
       );
-      onNotify(`Đã cộng +${hours} giờ dùng thử cho máy ${record.machineId}.`, 'success');
+      onNotify(
+        hours >= 0
+          ? `Đã cộng +${hours} giờ dùng thử cho máy ${record.machineId}.`
+          : `Đã trừ ${Math.abs(hours)} giờ dùng thử của máy ${record.machineId}. Hạn mới: ${formatDateTimeVi(updated.expiresAtMs)}.`,
+        'success'
+      );
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Không thể cộng giờ dùng thử.', 'warn');
+      onNotify(err instanceof Error ? err.message : 'Không thể đổi giờ dùng thử.', 'warn');
     } finally {
       setBusyTrialId(null);
     }
@@ -408,12 +431,14 @@ export function AdminKeysView({
         prev.map((item) => (item.key === record.key ? updated : item))
       );
       onNotify(
-        `Đã cộng +${days} ngày cho ${record.key}. Hạn mới: ${formatDateTimeVi(updated.expiresAtMs)}.`,
+        days >= 0
+          ? `Đã cộng +${days} ngày cho ${record.key}. Hạn mới: ${formatDateTimeVi(updated.expiresAtMs)}.`
+          : `Đã trừ ${Math.abs(days)} ngày của ${record.key}. Hạn mới: ${formatDateTimeVi(updated.expiresAtMs)}.`,
         'success'
       );
     } catch (err) {
       onNotify(
-        err instanceof Error ? err.message : 'Không thể gia hạn key.',
+        err instanceof Error ? err.message : 'Không thể đổi thời hạn key.',
         'warn'
       );
     } finally {
@@ -424,11 +449,12 @@ export function AdminKeysView({
   const handleConfirmCustomExtend = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!extendTarget) return;
-    const days = Math.round(Number(extendDaysInput));
-    if (!Number.isFinite(days) || days === 0 || Math.abs(days) > 3650) {
+    const amount = Math.abs(Math.round(Number(extendDaysInput)));
+    if (!Number.isFinite(amount) || amount === 0 || amount > 3650) {
       onNotify('Vui lòng nhập số ngày hợp lệ (ví dụ: 15, 60, 180).', 'warn');
       return;
     }
+    const days = extendMode === 'subtract' ? -amount : amount;
     const target = extendTarget;
     setExtendTarget(null);
     await handleQuickExtend(target, days);
@@ -551,19 +577,45 @@ export function AdminKeysView({
     e.preventDefault();
     setAdminActionBusy(true);
     try {
-      const created = await addAdminUser(newAdminUid, newAdminEmail);
+      let created: AdminUserRecord;
+      let note = '';
+      if (adminFormMode === 'password') {
+        const result = await createAdminAccountWithPassword(
+          newAdminEmail,
+          newAdminPassword
+        );
+        created = result.admin;
+        note = result.verificationSent
+          ? ' Email xác minh đã được gửi; Admin phải xác minh trước khi đăng nhập.'
+          : ' Chưa gửi được email xác minh; Admin có thể bấm gửi lại sau khi đăng nhập.';
+      } else {
+        created = await addAdminUser(newAdminUid, newAdminEmail);
+      }
       setAdminUsers((prev) => [
         created,
         ...prev.filter((u) => u.uid !== created.uid),
       ]);
       setNewAdminUid('');
       setNewAdminEmail('');
-      onNotify(`Đã cấp quyền Admin cho ${created.email}.`, 'success');
+      setNewAdminPassword('');
+      onNotify(`Đã cấp quyền Admin cho ${created.email}.${note}`, 'success');
     } catch (err) {
       onNotify(
         err instanceof Error ? err.message : 'Không thể thêm tài khoản Admin.',
         'warn'
       );
+    } finally {
+      setAdminActionBusy(false);
+    }
+  };
+
+  const handleSendAdminReset = async (email: string) => {
+    setAdminActionBusy(true);
+    try {
+      await sendAdminPasswordReset(email);
+      onNotify(`Đã gửi email đặt lại mật khẩu tới ${email}.`, 'success');
+    } catch {
+      onNotify('Không thể gửi email đặt lại mật khẩu.', 'warn');
     } finally {
       setAdminActionBusy(false);
     }
@@ -598,15 +650,30 @@ export function AdminKeysView({
               Admin Portal — Anti AI Photo
             </h1>
             <p className="text-xs text-[#A1A1AA] leading-relaxed">
-              Trang quản trị độc lập nằm ngoài phần mềm khách hàng. Đăng nhập bằng tài khoản Google quản trị (
-              <span className="text-[#F4F3EF] font-medium">{SUPER_ADMIN_EMAILS.join(', ')}</span>
-              ) để cấp key, xem mã CPU và quản lý máy dùng thử 1 giờ.
+              Trang quản trị độc lập nằm ngoài phần mềm khách hàng. Đăng nhập bằng email và mật khẩu
+              hoặc tài khoản Google đã được cấp quyền Admin để cấp key, xem mã CPU và quản lý máy dùng thử 1 giờ.
             </p>
           </div>
 
           {adminEmail && (
             <div className="rounded-lg bg-amber-500/10 border border-amber-500/30 px-3.5 py-2.5 text-xs text-amber-200 leading-relaxed">
-              Tài khoản đang đăng nhập (<strong>{adminEmail}</strong>) chưa có quyền Admin.
+              {adminEmailVerified ? (
+                <>
+                  Tài khoản đang đăng nhập (<strong>{adminEmail}</strong>) chưa có quyền Admin.
+                </>
+              ) : (
+                <>
+                  Email <strong>{adminEmail}</strong> chưa được xác minh. Mở email xác minh rồi
+                  đăng nhập lại.
+                  <button
+                    type="button"
+                    onClick={() => void onResendVerification()}
+                    className="block mx-auto mt-1.5 underline text-amber-100 hover:text-white cursor-pointer"
+                  >
+                    Gửi lại email xác minh
+                  </button>
+                </>
+              )}
               {adminUid && (
                 <div className="mt-1 font-mono text-[10px] text-amber-300/90 select-all">
                   UID: {adminUid}
@@ -620,6 +687,63 @@ export function AdminKeysView({
               {adminError}
             </div>
           )}
+
+          <form
+            className="space-y-2.5 text-left"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void onAdminPasswordSignIn(loginEmail, loginPassword);
+            }}
+          >
+            <div className="relative">
+              <Mail className="w-3.5 h-3.5 text-[#71717A] absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="email"
+                autoComplete="username"
+                value={loginEmail}
+                onChange={(e) => setLoginEmail(e.target.value)}
+                placeholder="Email Admin"
+                className="w-full h-10 pl-9 pr-3 rounded-xl bg-[#0A0A0D] border border-white/[0.1] text-xs text-[#F4F3EF] placeholder:text-[#52525B] focus:border-[#E5A93B] focus:outline-none"
+              />
+            </div>
+            <div className="relative">
+              <Lock className="w-3.5 h-3.5 text-[#71717A] absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="password"
+                autoComplete="current-password"
+                value={loginPassword}
+                onChange={(e) => setLoginPassword(e.target.value)}
+                placeholder="Mật khẩu"
+                className="w-full h-10 pl-9 pr-3 rounded-xl bg-[#0A0A0D] border border-white/[0.1] text-xs text-[#F4F3EF] placeholder:text-[#52525B] focus:border-[#E5A93B] focus:outline-none"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={adminBusy}
+              className="w-full h-11 rounded-xl bg-[#E5A93B] hover:bg-[#F0B84F] text-[#0B0B0C] font-semibold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60"
+            >
+              {adminBusy ? (
+                <RefreshCw className="w-4 h-4 animate-spin" />
+              ) : (
+                <Lock className="w-4 h-4" />
+              )}
+              Đăng nhập
+            </button>
+            <button
+              type="button"
+              disabled={adminBusy}
+              onClick={() => void onAdminPasswordReset(loginEmail)}
+              className="block mx-auto text-[11px] text-[#A1A1AA] hover:text-[#F6D58E] underline cursor-pointer disabled:opacity-60"
+            >
+              Quên mật khẩu?
+            </button>
+          </form>
+
+          <div className="flex items-center gap-3 text-[10px] uppercase tracking-wider text-[#52525B]">
+            <div className="flex-1 h-px bg-white/[0.08]" />
+            hoặc
+            <div className="flex-1 h-px bg-white/[0.08]" />
+          </div>
 
           <div className="space-y-2.5">
             <button
@@ -799,24 +923,68 @@ export function AdminKeysView({
               </span>
             </div>
 
+            <div className="inline-flex p-0.5 rounded-lg bg-[#0A0A0D] border border-white/[0.08] gap-0.5">
+              <button
+                type="button"
+                onClick={() => setAdminFormMode('password')}
+                className={`px-3 py-1.5 rounded-md text-[11px] font-semibold cursor-pointer ${
+                  adminFormMode === 'password'
+                    ? 'bg-[#E5A93B] text-[#0B0B0C]'
+                    : 'text-[#A1A1AA] hover:text-[#F4F3EF]'
+                }`}
+              >
+                Tạo tài khoản email + mật khẩu
+              </button>
+              <button
+                type="button"
+                onClick={() => setAdminFormMode('uid')}
+                className={`px-3 py-1.5 rounded-md text-[11px] font-semibold cursor-pointer ${
+                  adminFormMode === 'uid'
+                    ? 'bg-[#E5A93B] text-[#0B0B0C]'
+                    : 'text-[#A1A1AA] hover:text-[#F4F3EF]'
+                }`}
+              >
+                Thêm bằng UID có sẵn
+              </button>
+            </div>
+
             <form
               onSubmit={handleAddAdmin}
               className="grid grid-cols-1 md:grid-cols-12 gap-2.5"
             >
-              <input
-                type="text"
-                value={newAdminUid}
-                onChange={(e) => setNewAdminUid(e.target.value)}
-                placeholder="Firebase UID của tài khoản Admin phụ"
-                className="md:col-span-5 h-9 px-3 rounded-lg bg-[#0A0A0D] border border-white/[0.1] text-xs text-[#F4F3EF] placeholder:text-[#52525B] focus:border-[#E5A93B] focus:outline-none font-mono"
-              />
+              {adminFormMode === 'uid' && (
+                <input
+                  type="text"
+                  required
+                  value={newAdminUid}
+                  onChange={(e) => setNewAdminUid(e.target.value)}
+                  placeholder="Firebase UID của tài khoản Admin phụ"
+                  className="md:col-span-5 h-9 px-3 rounded-lg bg-[#0A0A0D] border border-white/[0.1] text-xs text-[#F4F3EF] placeholder:text-[#52525B] focus:border-[#E5A93B] focus:outline-none font-mono"
+                />
+              )}
               <input
                 type="email"
+                required
+                autoComplete="off"
                 value={newAdminEmail}
                 onChange={(e) => setNewAdminEmail(e.target.value)}
-                placeholder="Email Google đã xác minh"
+                placeholder={
+                  adminFormMode === 'password' ? 'Email của Admin mới' : 'Email Google đã xác minh'
+                }
                 className="md:col-span-5 h-9 px-3 rounded-lg bg-[#0A0A0D] border border-white/[0.1] text-xs text-[#F4F3EF] placeholder:text-[#52525B] focus:border-[#E5A93B] focus:outline-none"
               />
+              {adminFormMode === 'password' && (
+                <input
+                  type="password"
+                  required
+                  minLength={8}
+                  autoComplete="new-password"
+                  value={newAdminPassword}
+                  onChange={(e) => setNewAdminPassword(e.target.value)}
+                  placeholder="Mật khẩu (tối thiểu 8 ký tự)"
+                  className="md:col-span-5 h-9 px-3 rounded-lg bg-[#0A0A0D] border border-white/[0.1] text-xs text-[#F4F3EF] placeholder:text-[#52525B] focus:border-[#E5A93B] focus:outline-none"
+                />
+              )}
               <button
                 type="submit"
                 disabled={adminActionBusy}
@@ -826,6 +994,13 @@ export function AdminKeysView({
                 Thêm Admin
               </button>
             </form>
+            {adminFormMode === 'password' && (
+              <p className="text-[11px] text-[#71717A] leading-relaxed">
+                Hệ thống tạo tài khoản, gửi email xác minh và cấp quyền Admin. Admin mới phải bấm link
+                xác minh trong email trước khi đăng nhập được. Cần bật Email/Password trong Firebase
+                Console → Authentication → Sign-in method.
+              </p>
+            )}
 
             {adminUsers.length > 0 && (
               <div className="divide-y divide-white/[0.06] border border-white/[0.07] rounded-xl overflow-hidden">
@@ -842,14 +1017,33 @@ export function AdminKeysView({
                         UID: {adm.uid}
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      disabled={adminActionBusy}
-                      onClick={() => void handleRemoveAdmin(adm.uid, adm.email)}
-                      className="px-2.5 py-1 rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-300 text-[11px] font-medium cursor-pointer"
-                    >
-                      Gỡ quyền
-                    </button>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={adminActionBusy}
+                        onClick={() => void handleSendAdminReset(adm.email)}
+                        className="px-2.5 py-1 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-[#D4D4D8] text-[11px] font-medium cursor-pointer disabled:opacity-50"
+                        title="Gửi email đặt lại mật khẩu"
+                      >
+                        Đặt lại mật khẩu
+                      </button>
+                      <button
+                        type="button"
+                        disabled={adminActionBusy}
+                        onClick={() => {
+                          if (
+                            window.confirm(
+                              `Gỡ quyền Admin của ${adm.email}? Tài khoản đăng nhập vẫn tồn tại nhưng không còn quyền quản trị.`
+                            )
+                          ) {
+                            void handleRemoveAdmin(adm.uid, adm.email);
+                          }
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-300 text-[11px] font-medium cursor-pointer disabled:opacity-50"
+                      >
+                        Gỡ quyền
+                      </button>
+                    </div>
                   </div>
                 ))}
               </div>
@@ -952,6 +1146,15 @@ export function AdminKeysView({
                       </div>
 
                       <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => void handleExtendTrial(t, -1)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#1A1A20] hover:bg-red-500/15 border border-white/[0.08] text-[11px] font-mono text-[#FCA5A5] cursor-pointer"
+                          title="Trừ 1 giờ dùng thử (tối thiểu về thời điểm hiện tại)"
+                        >
+                          <Clock className="w-3 h-3" />
+                          -1h
+                        </button>
                         <button
                           type="button"
                           onClick={() => void handleExtendTrial(t, 1)}
@@ -1477,6 +1680,26 @@ export function AdminKeysView({
 
                   {/* Right: Quick actions */}
                   <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                    {!item.isLifetime && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => void handleQuickExtend(item, -7)}
+                          className="px-2.5 py-1.5 rounded-lg bg-[#1A1A20] hover:bg-red-500/15 border border-white/[0.08] text-[11px] font-mono text-[#FCA5A5] cursor-pointer"
+                          title="Trừ 7 ngày"
+                        >
+                          -7n
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleQuickExtend(item, -30)}
+                          className="px-2.5 py-1.5 rounded-lg bg-[#1A1A20] hover:bg-red-500/15 border border-white/[0.08] text-[11px] font-mono text-[#FCA5A5] cursor-pointer"
+                          title="Trừ 30 ngày"
+                        >
+                          -30n
+                        </button>
+                      </>
+                    )}
                     <button
                       type="button"
                       onClick={() => void handleQuickExtend(item, 7)}
@@ -1506,9 +1729,10 @@ export function AdminKeysView({
                       onClick={() => {
                         setExtendTarget(item);
                         setExtendDaysInput('30');
+                        setExtendMode('add');
                       }}
                       className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#1A1A20] hover:bg-[#24242C] border border-white/[0.08] text-[11px] font-medium text-[#F6D58E] cursor-pointer"
-                      title="Cộng số ngày tuỳ chỉnh"
+                      title="Cộng hoặc trừ số ngày tuỳ chỉnh"
                     >
                       <CalendarPlus className="w-3.5 h-3.5" />
                       Tuỳ chỉnh
@@ -1578,7 +1802,7 @@ export function AdminKeysView({
           >
             <div>
               <h3 className="text-sm font-semibold text-[#F4F3EF]">
-                Thêm thời gian cho License Key
+                Cộng / trừ thời gian License Key
               </h3>
               <div className="text-xs font-mono text-[#E5A93B] mt-1">
                 {extendTarget.key}
@@ -1587,13 +1811,37 @@ export function AdminKeysView({
                 Hiện tại: {formatRemainingTime(extendTarget)}
               </div>
             </div>
+            <div className="inline-flex p-0.5 rounded-lg bg-[#0A0A0D] border border-white/[0.08] gap-0.5">
+              <button
+                type="button"
+                onClick={() => setExtendMode('add')}
+                className={`px-3.5 py-1.5 rounded-md text-xs font-semibold cursor-pointer ${
+                  extendMode === 'add'
+                    ? 'bg-[#E5A93B] text-[#0B0B0C]'
+                    : 'text-[#A1A1AA] hover:text-[#F4F3EF]'
+                }`}
+              >
+                Cộng ngày
+              </button>
+              <button
+                type="button"
+                onClick={() => setExtendMode('subtract')}
+                className={`px-3.5 py-1.5 rounded-md text-xs font-semibold cursor-pointer ${
+                  extendMode === 'subtract'
+                    ? 'bg-red-500/80 text-white'
+                    : 'text-[#A1A1AA] hover:text-[#F4F3EF]'
+                }`}
+              >
+                Trừ ngày
+              </button>
+            </div>
             <div className="space-y-1.5">
               <label className="text-xs text-[#A1A1AA]">
-                Số ngày muốn cộng thêm (âm để trừ ngày)
+                {extendMode === 'add' ? 'Số ngày muốn cộng thêm' : 'Số ngày muốn trừ đi'}
               </label>
               <input
                 type="number"
-                min={-3650}
+                min={1}
                 max={3650}
                 autoFocus
                 value={extendDaysInput}
@@ -1613,7 +1861,7 @@ export function AdminKeysView({
                 type="submit"
                 className="px-4 py-2 rounded-lg bg-[#E5A93B] hover:bg-[#F0B84F] text-[#0B0B0C] text-xs font-semibold cursor-pointer"
               >
-                Xác nhận cộng ngày
+                {extendMode === 'add' ? 'Xác nhận cộng ngày' : 'Xác nhận trừ ngày'}
               </button>
             </div>
           </form>

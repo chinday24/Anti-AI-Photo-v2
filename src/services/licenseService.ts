@@ -13,9 +13,18 @@ import {
   Timestamp,
   updateDoc,
 } from 'firebase/firestore';
-import { GoogleAuthProvider, signInWithPopup, type User } from 'firebase/auth';
+import {
+  createUserWithEmailAndPassword,
+  GoogleAuthProvider,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  type User,
+} from 'firebase/auth';
 import {
   db,
+  getSecondaryAuth,
   handleFirestoreError,
   licensingAuth,
   OperationType,
@@ -482,6 +491,32 @@ export async function signInForAdmin(): Promise<User> {
   return result.user;
 }
 
+export async function signInForAdminWithPassword(
+  email: string,
+  password: string
+): Promise<User> {
+  const result = await signInWithEmailAndPassword(
+    licensingAuth,
+    email.trim().toLowerCase(),
+    password
+  );
+  return result.user;
+}
+
+export async function sendAdminPasswordReset(email: string): Promise<void> {
+  await sendPasswordResetEmail(licensingAuth, email.trim().toLowerCase());
+}
+
+export async function resendAdminVerificationEmail(): Promise<void> {
+  const user = licensingAuth.currentUser;
+  if (!user) throw new Error('Chưa đăng nhập.');
+  await sendEmailVerification(user);
+}
+
+export function isValidAdminPassword(password: string): boolean {
+  return password.length >= 8 && password.length <= 128;
+}
+
 // ===============================================================
 // Customer License Verification & Device Binding
 // ===============================================================
@@ -886,11 +921,13 @@ export async function extendLicenseKey(
     throw new Error('Key vĩnh viễn không cần gia hạn. Hãy bấm biểu tượng ∞ nếu muốn chuyển về có thời hạn.');
   }
   const nowMs = Date.now();
-  const baseMs =
-    !record.isLifetime && record.expiresAtMs && record.expiresAtMs > nowMs
-      ? record.expiresAtMs
-      : nowMs;
-  const nextExpiresAtMs = baseMs + days * 24 * 60 * 60 * 1000;
+  const hasFutureExpiry = Boolean(record.expiresAtMs && record.expiresAtMs > nowMs);
+  if (days < 0 && !hasFutureExpiry) {
+    throw new Error('Key đã hết hạn hoặc không rõ hạn, không thể trừ thêm thời gian.');
+  }
+  const baseMs = hasFutureExpiry ? (record.expiresAtMs as number) : nowMs;
+  // Subtracting never moves the expiry before "now"; it just expires the key immediately.
+  const nextExpiresAtMs = Math.max(nowMs, baseMs + days * 24 * 60 * 60 * 1000);
   const nextDurationDays = Math.min(
     36500,
     Math.max(0, (record.isLifetime ? 0 : record.durationDays) + days)
@@ -1071,6 +1108,62 @@ export async function addAdminUser(
     addedBy,
     createdAtMs: Date.now(),
   };
+}
+
+export async function createAdminAccountWithPassword(
+  email: string,
+  password: string
+): Promise<{ admin: AdminUserRecord; verificationSent: boolean }> {
+  if (!licensingAuth.currentUser) throw new Error('Cần đăng nhập Super Admin.');
+  const cleanEmail = email.trim().toLowerCase();
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(cleanEmail)) {
+    throw new Error('Email không hợp lệ.');
+  }
+  if (!isValidAdminPassword(password)) {
+    throw new Error('Mật khẩu phải có từ 8 đến 128 ký tự.');
+  }
+
+  const secondaryAuth = getSecondaryAuth();
+  let uid: string;
+  let verificationSent = false;
+  try {
+    const cred = await createUserWithEmailAndPassword(secondaryAuth, cleanEmail, password);
+    uid = cred.user.uid;
+    try {
+      await sendEmailVerification(cred.user);
+      verificationSent = true;
+    } catch {
+      // The Super Admin can ask the new admin to use "resend verification" on login.
+    }
+  } catch (err) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code ?? '')
+        : '';
+    if (code === 'auth/email-already-in-use') {
+      throw new Error(
+        'Email này đã có tài khoản. Hãy dùng ô "Thêm bằng UID" hoặc gửi email đặt lại mật khẩu.'
+      );
+    }
+    if (code === 'auth/operation-not-allowed') {
+      throw new Error(
+        'Chưa bật đăng nhập Email/Password trong Firebase Console (Authentication → Sign-in method).'
+      );
+    }
+    if (code === 'auth/weak-password') {
+      throw new Error('Mật khẩu quá yếu, hãy dùng mật khẩu dài và khó đoán hơn.');
+    }
+    throw err instanceof Error ? err : new Error('Không thể tạo tài khoản.');
+  } finally {
+    try {
+      await secondaryAuth.signOut();
+    } catch {
+      // ignore
+    }
+  }
+
+  const admin = await addAdminUser(uid, cleanEmail);
+  return { admin, verificationSent };
 }
 
 export async function removeAdminUser(uid: string): Promise<void> {
@@ -1296,13 +1389,19 @@ export async function extendTrialHours(
   const hours = Math.round(addHours);
   if (!Number.isFinite(hours) || hours === 0) return record;
   const nowMs = Date.now();
+  if (hours < 0 && record.expiresAtMs <= nowMs) {
+    throw new Error('Thời gian dùng thử của máy này đã hết, không thể trừ thêm.');
+  }
   const baseMs = record.expiresAtMs > nowMs ? record.expiresAtMs : nowMs;
-  const nextExpiresAtMs = baseMs + hours * 60 * 60 * 1000;
+  // Subtracting never moves the expiry before "now"; it just ends the trial immediately.
+  const nextExpiresAtMs = Math.max(nowMs, baseMs + hours * 60 * 60 * 1000);
+  // Adding time unblocks the machine; subtracting leaves the block state untouched.
+  const nextBlocked = hours > 0 ? false : record.blocked;
   const path = `${TRIALS_COLLECTION}/${record.machineId}`;
   try {
     await updateDoc(doc(db, TRIALS_COLLECTION, record.machineId), {
       expiresAt: Timestamp.fromMillis(nextExpiresAtMs),
-      blocked: false,
+      blocked: nextBlocked,
       updatedAt: serverTimestamp(),
     });
   } catch (err) {
@@ -1311,7 +1410,7 @@ export async function extendTrialHours(
   return {
     ...record,
     expiresAtMs: nextExpiresAtMs,
-    blocked: false,
+    blocked: nextBlocked,
     updatedAtMs: nowMs,
   };
 }
