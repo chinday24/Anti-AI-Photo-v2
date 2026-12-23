@@ -6,6 +6,7 @@ const MODEL_ASSET_PATH = '/mediapipe/blaze_face_short_range.tflite';
 const DETECT_MAX_EDGE = 512; // Higher res keeps secondary, tilted & distant wedding faces sharp
 const TILE_DETECT_EDGE = 384;
 const MIN_CONFIDENCE = 0.32;
+const EXTRA_PASS_CONFIDENCE = 0.5; // zoomed / rotated passes must be surer, to avoid false faces
 const CACHE_MAX_ENTRIES = 2000;
 const MAX_TILT_RAD = 0.65; // ~37 deg safety clamp
 
@@ -297,7 +298,8 @@ function detectOnRegion(
   fullW: number,
   fullH: number,
   targetEdge: number,
-  filter?: string
+  filter?: string,
+  minScore = MIN_CONFIDENCE
 ): DetectedFaceZone[] {
   const scale = Math.min(1, targetEdge / Math.max(sw, sh));
   const dw = Math.max(64, Math.round(sw * scale));
@@ -321,7 +323,7 @@ function detectOnRegion(
       const box = d.boundingBox;
       if (!box || box.width <= 0 || box.height <= 0) continue;
       const score = d.categories?.[0]?.score ?? 0.5;
-      if (score < MIN_CONFIDENCE) continue;
+      if (score < minScore) continue;
 
       const mapPt = (kp?: { x: number; y: number }): DetectedFacePoint | undefined => {
         if (!kp || !Number.isFinite(kp.x) || !Number.isFinite(kp.y)) return undefined;
@@ -349,6 +351,52 @@ function detectOnRegion(
     console.warn('MediaPipe region detect failed:', err);
   }
   return out;
+}
+
+/** Detect on a rotated copy of the photo and map the result back to the original frame. */
+function detectRotated(
+  mp: FaceDetector,
+  source: CanvasImageSource,
+  srcW: number,
+  srcH: number,
+  turn: 90 | 180 | 270
+): DetectedFaceZone[] {
+  const scale = Math.min(1, DETECT_MAX_EDGE / Math.max(srcW, srcH));
+  const w = Math.max(64, Math.round(srcW * scale));
+  const h = Math.max(64, Math.round(srcH * scale));
+  const sideways = turn !== 180;
+  const canvas = document.createElement('canvas');
+  canvas.width = sideways ? h : w;
+  canvas.height = sideways ? w : h;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return [];
+  ctx.translate(canvas.width / 2, canvas.height / 2);
+  ctx.rotate((turn * Math.PI) / 180);
+  ctx.drawImage(source, -w / 2, -h / 2, w, h);
+
+  // Normalized point in the rotated copy -> normalized point in the original
+  const back = (p?: DetectedFacePoint): DetectedFacePoint | undefined => {
+    if (!p) return undefined;
+    if (turn === 90) return { x: p.y, y: 1 - p.x };
+    if (turn === 270) return { x: 1 - p.y, y: p.x };
+    return { x: 1 - p.x, y: 1 - p.y };
+  };
+
+  const cw = canvas.width;
+  const ch = canvas.height;
+  return detectOnRegion(
+    mp, canvas, 0, 0, cw, ch, cw, ch, DETECT_MAX_EDGE, undefined, EXTRA_PASS_CONFIDENCE
+  ).map((z) => ({
+    ...z,
+    ...back({ x: z.x, y: z.y })!,
+    rx: sideways ? z.ry : z.rx,
+    ry: sideways ? z.rx : z.ry,
+    rightEye: back(z.rightEye),
+    leftEye: back(z.leftEye),
+    nose: back(z.nose),
+    mouth: back(z.mouth),
+    tiltRad: undefined,
+  }));
 }
 
 export function expandAndFilterFaceZones(
@@ -424,30 +472,25 @@ export async function detectFacesFromDrawable(
 
       const maxDim = Math.max(srcW, srcH);
 
-      // Pass 2a: 2x2 overlapping tile scan for small/distant faces in group shots or missed frames
-      if ((collected.length === 0 || boostGroup) && maxDim >= 480) {
-        const tw = Math.round(srcW * 0.58);
-        const th = Math.round(srcH * 0.58);
-        const offsets = [
-          [0, 0],
-          [srcW - tw, 0],
-          [0, srcH - th],
-          [srcW - tw, srcH - th],
-        ];
-        for (const [ox, oy] of offsets) {
-          collected.push(
-            ...detectOnRegion(
-              mp,
-              source,
-              ox,
-              oy,
-              tw,
-              th,
-              srcW,
-              srcH,
-              TILE_DETECT_EDGE
-            )
-          );
+      // Pass 2a: overlapping zoomed tiles find small / distant faces, even when a big
+      // face was already found. The finer 3x3 grid runs for groups or when nothing was found.
+      const grids: number[] = [];
+      if (maxDim >= 480) grids.push(2);
+      if (maxDim >= 960 && (boostGroup || collected.length === 0)) grids.push(3);
+      for (const n of grids) {
+        const tw = Math.round((srcW / n) * 1.3);
+        const th = Math.round((srcH / n) * 1.3);
+        for (let row = 0; row < n; row++) {
+          for (let col = 0; col < n; col++) {
+            const ox = Math.round((col * (srcW - tw)) / (n - 1));
+            const oy = Math.round((row * (srcH - th)) / (n - 1));
+            collected.push(
+              ...detectOnRegion(
+                mp, source, ox, oy, tw, th, srcW, srcH,
+                TILE_DETECT_EDGE, undefined, EXTRA_PASS_CONFIDENCE
+              )
+            );
+          }
         }
       }
 
@@ -489,6 +532,13 @@ export async function detectFacesFromDrawable(
             'contrast(1.12)'
           )
         );
+      }
+      // Pass 4: lying babies / sideways or upside-down heads (only if still nothing)
+      if (collected.length === 0) {
+        for (const turn of [90, 270, 180] as const) {
+          collected.push(...detectRotated(mp, source, srcW, srcH, turn));
+          if (collected.length > 0) break;
+        }
       }
     } else {
       const nativeDet = getNativeDetector();
