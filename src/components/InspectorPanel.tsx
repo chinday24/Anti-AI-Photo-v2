@@ -1868,7 +1868,7 @@ function CollapsibleSection({
         <div className="flex items-center gap-2 shrink-0">
           {rightSlot}
           {badge && (
-            <span className="text-[10px] font-mono text-[#A1A1AA] px-1.5 py-0.5 rounded bg-black/40 border border-white/[0.06]">
+            <span className="section-badge text-[10px] font-mono text-[#A1A1AA] px-1.5 py-0.5 rounded bg-black/40 border border-white/[0.06]">
               {badge}
             </span>
           )}

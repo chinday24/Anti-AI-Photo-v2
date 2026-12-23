@@ -24,7 +24,23 @@ import {
   Undo2,
   Upload,
   Wand2,
+  Sun,
+  Contrast,
+  SunMedium,
+  Moon,
+  Circle,
+  CircleDot,
+  Thermometer,
+  Pipette,
+  Sparkle,
+  Droplets,
+  Focus,
+  Aperture,
+  Palette,
+  Lightbulb,
+  ScanEye,
 } from 'lucide-react';
+import type { LucideIcon } from 'lucide-react';
 import { detectFacesFromDrawable } from '../services/faceDetector';
 import { attachLipMasks } from '../services/faceMeshLips';
 import type { IncomingPhotoFile } from './Filmstrip';
@@ -1494,13 +1510,16 @@ export function PhotoEditorView({
               </div>
 
               <div className="space-y-3 pt-1 border-t border-white/[0.07]">
-                <div className="text-[11px] font-semibold text-[#F6D58E]">Ánh sáng</div>
-                <EditSlider label="Phơi sáng" value={currentEdit.color.exposure} min={-100} max={100} onChange={(v) => handleColorChange({ exposure: v })} />
-                <EditSlider label="Tương phản" value={currentEdit.color.contrast} min={-100} max={100} onChange={(v) => handleColorChange({ contrast: v })} />
-                <EditSlider label="Vùng sáng" value={currentEdit.color.highlights} min={-100} max={100} onChange={(v) => handleColorChange({ highlights: v })} />
-                <EditSlider label="Vùng tối" value={currentEdit.color.shadows} min={-100} max={100} onChange={(v) => handleColorChange({ shadows: v })} />
-                <EditSlider label="Điểm trắng" value={currentEdit.color.whites} min={-100} max={100} onChange={(v) => handleColorChange({ whites: v })} />
-                <EditSlider label="Điểm đen" value={currentEdit.color.blacks} min={-100} max={100} onChange={(v) => handleColorChange({ blacks: v })} />
+                <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#F6D58E]">
+                  <Lightbulb className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Ánh sáng</span>
+                </div>
+                <EditSlider icon={Sun} track={TONE_TRACK.exposure} label="Phơi sáng" value={currentEdit.color.exposure} min={-100} max={100} onChange={(v) => handleColorChange({ exposure: v })} />
+                <EditSlider icon={Contrast} track={TONE_TRACK.contrast} label="Tương phản" value={currentEdit.color.contrast} min={-100} max={100} onChange={(v) => handleColorChange({ contrast: v })} />
+                <EditSlider icon={SunMedium} track={TONE_TRACK.highlights} label="Vùng sáng" value={currentEdit.color.highlights} min={-100} max={100} onChange={(v) => handleColorChange({ highlights: v })} />
+                <EditSlider icon={Moon} track={TONE_TRACK.shadows} label="Vùng tối" value={currentEdit.color.shadows} min={-100} max={100} onChange={(v) => handleColorChange({ shadows: v })} />
+                <EditSlider icon={Circle} track={TONE_TRACK.whites} label="Điểm trắng" value={currentEdit.color.whites} min={-100} max={100} onChange={(v) => handleColorChange({ whites: v })} />
+                <EditSlider icon={CircleDot} track={TONE_TRACK.blacks} label="Điểm đen" value={currentEdit.color.blacks} min={-100} max={100} onChange={(v) => handleColorChange({ blacks: v })} />
               </div>
 
               <div className="space-y-3 pt-1 border-t border-white/[0.07]">
@@ -1512,6 +1531,7 @@ export function PhotoEditorView({
                     aria-expanded={colorSectionOpen}
                   >
                     <ChevronDown className={`w-3.5 h-3.5 transition-transform ${colorSectionOpen ? '' : '-rotate-90'}`} />
+                    <Palette className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>Color</span>
                   </button>
                   <label className="flex items-center gap-1.5 text-[11px] text-[#A1A1AA] cursor-pointer select-none">
@@ -1527,7 +1547,10 @@ export function PhotoEditorView({
                 {colorSectionOpen && (
                   <div className={`space-y-3 ${currentEdit.color.colorEnabled === false ? 'opacity-50' : ''}`}>
                     <div className="space-y-1">
-                      <div className="text-xs text-[#A1A1AA]">White Balance</div>
+                      <div className="flex items-center gap-1.5 text-xs text-[#A1A1AA]">
+                        <Pipette className="edit-slider-icon w-3.5 h-3.5" aria-hidden="true" />
+                        <span>White Balance</span>
+                      </div>
                       <select
                         value={currentEdit.color.whiteBalance ?? 'as_shot'}
                         onChange={(e) => void handleWhiteBalance(e.target.value as WhiteBalanceMode)}
@@ -1539,18 +1562,21 @@ export function PhotoEditorView({
                         {currentEdit.color.whiteBalance === 'custom' && <option value="custom">Custom</option>}
                       </select>
                     </div>
-                    <EditSlider label="Temperature (Lạnh – Ấm)" value={currentEdit.color.temperature} min={-100} max={100} onChange={(v) => handleColorChange({ temperature: v, whiteBalance: 'custom' })} onReset={() => handleColorChange({ temperature: 0, whiteBalance: 'custom' })} />
-                    <EditSlider label="Tint (Xanh lá – Tím hồng)" value={currentEdit.color.tint} min={-100} max={100} onChange={(v) => handleColorChange({ tint: v, whiteBalance: 'custom' })} onReset={() => handleColorChange({ tint: 0, whiteBalance: 'custom' })} />
-                    <EditSlider label="Vibrance" value={currentEdit.color.vibrance} min={-100} max={100} onChange={(v) => handleColorChange({ vibrance: v })} onReset={() => handleColorChange({ vibrance: 0 })} />
-                    <EditSlider label="Saturation" value={currentEdit.color.saturation} min={-100} max={100} onChange={(v) => handleColorChange({ saturation: v })} onReset={() => handleColorChange({ saturation: 0 })} />
+                    <EditSlider icon={Thermometer} track={TONE_TRACK.temperature} label="Temperature (Lạnh – Ấm)" value={currentEdit.color.temperature} min={-100} max={100} onChange={(v) => handleColorChange({ temperature: v, whiteBalance: 'custom' })} onReset={() => handleColorChange({ temperature: 0, whiteBalance: 'custom' })} />
+                    <EditSlider icon={Droplets} track={TONE_TRACK.tint} label="Tint (Xanh lá – Tím hồng)" value={currentEdit.color.tint} min={-100} max={100} onChange={(v) => handleColorChange({ tint: v, whiteBalance: 'custom' })} onReset={() => handleColorChange({ tint: 0, whiteBalance: 'custom' })} />
+                    <EditSlider icon={Sparkle} track={TONE_TRACK.vibrance} label="Vibrance" value={currentEdit.color.vibrance} min={-100} max={100} onChange={(v) => handleColorChange({ vibrance: v })} onReset={() => handleColorChange({ vibrance: 0 })} />
+                    <EditSlider icon={Droplet} track={TONE_TRACK.saturation} label="Saturation" value={currentEdit.color.saturation} min={-100} max={100} onChange={(v) => handleColorChange({ saturation: v })} onReset={() => handleColorChange({ saturation: 0 })} />
                   </div>
                 )}
               </div>
 
               <div className="space-y-3 pt-1 border-t border-white/[0.07]">
-                <div className="text-[11px] font-semibold text-[#F6D58E]">Chi tiết &amp; Viền</div>
-                <EditSlider label="Độ nét (Clarity)" value={currentEdit.color.clarity} min={0} max={100} onChange={(v) => handleColorChange({ clarity: v })} />
-                <EditSlider label="Tối viền (Vignette)" value={currentEdit.color.vignette} min={0} max={100} onChange={(v) => handleColorChange({ vignette: v })} />
+                <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#F6D58E]">
+                  <ScanEye className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Chi tiết &amp; Viền</span>
+                </div>
+                <EditSlider icon={Focus} track={TONE_TRACK.clarity} label="Độ nét (Clarity)" value={currentEdit.color.clarity} min={0} max={100} onChange={(v) => handleColorChange({ clarity: v })} />
+                <EditSlider icon={Aperture} track={TONE_TRACK.vignette} label="Tối viền (Vignette)" value={currentEdit.color.vignette} min={0} max={100} onChange={(v) => handleColorChange({ vignette: v })} />
               </div>
 
               <div className="space-y-1.5 pt-1">
@@ -1991,6 +2017,8 @@ function EditSlider({
   display,
   onChange,
   onReset,
+  icon: Icon,
+  track,
 }: {
   label: string;
   value: number;
@@ -2000,15 +2028,20 @@ function EditSlider({
   display?: string;
   onChange: (value: number) => void;
   onReset?: () => void;
+  /** Optional illustration icon shown before the label. */
+  icon?: LucideIcon;
+  /** Optional CSS gradient painted on the track (Photoshop/Lightroom style). */
+  track?: string;
 }) {
   return (
     <div className="space-y-1">
       <div className="flex items-center justify-between text-xs">
         <span
-          className={`text-[#A1A1AA] ${onReset ? 'cursor-pointer' : ''}`}
+          className={`inline-flex items-center gap-1.5 text-[#A1A1AA] ${onReset ? 'cursor-pointer' : ''}`}
           title={onReset ? 'Nhấp đúp để đặt lại về 0' : undefined}
           onDoubleClick={onReset}
         >
+          {Icon && <Icon className="edit-slider-icon w-3.5 h-3.5 shrink-0" aria-hidden="true" />}
           {label}
         </span>
         <span className="font-mono text-[11px] tabular-nums text-[#E4E4E7]">
@@ -2022,8 +2055,26 @@ function EditSlider({
         step={step}
         value={value}
         onChange={(e) => onChange(Number(e.target.value))}
-        className="w-full accent-[#E5A93B] cursor-pointer"
+        className={track ? 'tone-slider w-full cursor-pointer' : 'w-full accent-[#E5A93B] cursor-pointer'}
+        style={track ? ({ '--tone-track': track } as React.CSSProperties) : undefined}
       />
     </div>
   );
 }
+
+/** Track gradients for the colour tab, modelled on Lightroom/Photoshop Camera Raw. */
+const TONE_TRACK = {
+  exposure: 'linear-gradient(90deg, #000000, #ffffff)',
+  contrast: 'linear-gradient(90deg, #8f8f8f, #5c5c5c 50%, #111111 75%, #f5f5f5)',
+  highlights: 'linear-gradient(90deg, #5a5a5a, #ffffff)',
+  shadows: 'linear-gradient(90deg, #000000, #9a9a9a)',
+  whites: 'linear-gradient(90deg, #8a8a8a, #ffffff)',
+  blacks: 'linear-gradient(90deg, #000000, #6e6e6e)',
+  temperature: 'linear-gradient(90deg, #2f6bff, #eef2f7 50%, #ffc21a)',
+  tint: 'linear-gradient(90deg, #1fbf4a, #eef2f7 50%, #e03bd6)',
+  vibrance: 'linear-gradient(90deg, #8a8a8a, #b07cc6 55%, #d02bff)',
+  saturation:
+    'linear-gradient(90deg, #808080, #ff3b3b 55%, #ffd23b 66%, #3bd16a 77%, #3b8bff 88%, #b23bff)',
+  clarity: 'linear-gradient(90deg, #c7cbd1, #3f4652)',
+  vignette: 'linear-gradient(90deg, #f3f4f6, #111111)',
+} as const;

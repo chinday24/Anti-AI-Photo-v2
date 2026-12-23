@@ -234,10 +234,18 @@ html[data-theme="light"] :not(header) > [class~="hover:bg-[#F0B84F]"]:hover {
 }
 
 /* Inputs: clear focus glow */
-html[data-theme="light"] input:focus,
+html[data-theme="light"] input:not([type="range"]):not([type="checkbox"]):not([type="radio"]):focus,
 html[data-theme="light"] select:focus,
 html[data-theme="light"] textarea:focus {
   box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.15);
+}
+/* Sliders: no box around the whole row on focus; ring the thumb for keyboard users */
+html[data-theme="light"] input[type="range"]:focus { outline: none; box-shadow: none; }
+html[data-theme="light"] input[type="range"].studio-slider:focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 0 0 4px rgba(37, 99, 235, 0.25);
+}
+html[data-theme="light"] input[type="range"].studio-slider:focus-visible::-moz-range-thumb {
+  box-shadow: 0 0 0 4px rgba(37, 99, 235, 0.25);
 }
 
 /* Navy bar: depth */
@@ -254,6 +262,25 @@ ${rules.join('\n')}
 /* ---- Navy top bar: keep dark look, blue accent ---- */
 html[data-theme="light"] header { color: #f8fafc; }
 ${navyRules.join('\n')}
+
+/* ---- Section summary badges: readable chip (after mapping so it wins) ---- */
+html[data-theme="light"] .section-badge {
+  background-color: #eff6ff;
+  border-color: #bfdbfe;
+  color: #1e40af;
+  font-weight: 600;
+}
+
+/* ---- Colour-tab slider icons + gradient tracks ---- */
+html[data-theme="light"] .edit-slider-icon { color: #2563eb; }
+html[data-theme="light"] input[type="range"].tone-slider::-webkit-slider-thumb { border-color: #2563eb; }
+html[data-theme="light"] input[type="range"].tone-slider::-moz-range-thumb { border-color: #2563eb; }
+html[data-theme="light"] input[type="range"].tone-slider:focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 0 0 4px rgba(37, 99, 235, 0.25);
+}
+html[data-theme="light"] input[type="range"].tone-slider:focus-visible::-moz-range-thumb {
+  box-shadow: 0 0 0 4px rgba(37, 99, 235, 0.25);
+}
 `;
 
 fs.writeFileSync(OUT, css);

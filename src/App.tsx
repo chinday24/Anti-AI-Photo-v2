@@ -1120,29 +1120,81 @@ export default function App() {
     }
   }, [driveRootName, groupByMonth, uploadConcurrency]);
 
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_PROTECTION_KEY, JSON.stringify(protection));
-    } catch {
-      // ignore storage errors
-    }
-  }, [protection]);
+  // Watermark / protection settings change many times per second while a slider
+  // is dragged. Serialising them (watermark can embed a large base64 logo) and
+  // writing localStorage synchronously on every tick blocked the main thread, so
+  // writes are coalesced and flushed after a short pause, on tab hide and on
+  // close — nothing is lost.
+  const persistRef = useRef<{
+    watermark: WatermarkConfig | null;
+    protection: ProtectionConfig | null;
+    timer: number | null;
+  }>({ watermark: null, protection: null, timer: null });
 
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_WATERMARK_KEY, JSON.stringify(watermark));
-    } catch {
-      // Quota fallback: save watermark settings without large embedded logo
+  const flushPersist = useCallback(() => {
+    const p = persistRef.current;
+    if (p.timer !== null) {
+      window.clearTimeout(p.timer);
+      p.timer = null;
+    }
+    if (p.protection) {
+      const prot = p.protection;
+      p.protection = null;
       try {
-        localStorage.setItem(
-          STORAGE_WATERMARK_KEY,
-          JSON.stringify({ ...watermark, logoDataUrl: null })
-        );
+        localStorage.setItem(STORAGE_PROTECTION_KEY, JSON.stringify(prot));
       } catch {
         // ignore storage errors
       }
     }
-  }, [watermark]);
+    if (p.watermark) {
+      const wm = p.watermark;
+      p.watermark = null;
+      try {
+        localStorage.setItem(STORAGE_WATERMARK_KEY, JSON.stringify(wm));
+      } catch {
+        // Quota fallback: save watermark settings without large embedded logo
+        try {
+          localStorage.setItem(
+            STORAGE_WATERMARK_KEY,
+            JSON.stringify({ ...wm, logoDataUrl: null })
+          );
+        } catch {
+          // ignore storage errors
+        }
+      }
+    }
+  }, []);
+
+  const schedulePersist = useCallback(() => {
+    const p = persistRef.current;
+    if (p.timer !== null) window.clearTimeout(p.timer);
+    p.timer = window.setTimeout(flushPersist, 400);
+  }, [flushPersist]);
+
+  useEffect(() => {
+    persistRef.current.protection = protection;
+    schedulePersist();
+  }, [protection, schedulePersist]);
+
+  useEffect(() => {
+    persistRef.current.watermark = watermark;
+    schedulePersist();
+  }, [watermark, schedulePersist]);
+
+  useEffect(() => {
+    const onHide = () => {
+      if (document.visibilityState === 'hidden') flushPersist();
+    };
+    window.addEventListener('pagehide', flushPersist);
+    window.addEventListener('beforeunload', flushPersist);
+    document.addEventListener('visibilitychange', onHide);
+    return () => {
+      window.removeEventListener('pagehide', flushPersist);
+      window.removeEventListener('beforeunload', flushPersist);
+      document.removeEventListener('visibilitychange', onHide);
+      flushPersist();
+    };
+  }, [flushPersist]);
 
   useEffect(() => {
     try {
@@ -2562,7 +2614,21 @@ export default function App() {
               showFaceGuide={showFaceGuide}
               onToggleFaceGuide={setShowFaceGuide}
               onChangeWatermark={(patch) =>
-                setWatermark((prev) => ({ ...prev, ...patch }))
+                setWatermark((prev) => {
+                  const next = { ...prev, ...patch };
+                  // The photo code size used to inherit cornerFontSize when unset, so
+                  // dragging "Cỡ chữ dòng bản quyền" also moved the photo code. Pin the
+                  // code at its current size the moment the corner size changes so the
+                  // two sliders stay independent (existing renders stay identical).
+                  if (
+                    'cornerFontSize' in patch &&
+                    !('photoCodeFontSize' in patch) &&
+                    prev.photoCodeFontSize === undefined
+                  ) {
+                    next.photoCodeFontSize = prev.cornerFontSize ?? 13;
+                  }
+                  return next;
+                })
               }
               onChangeProtection={(patch) =>
                 setProtection((prev) => ({ ...prev, ...patch }))

@@ -89,66 +89,150 @@ export function CanvasStage({
     setZoom(null);
   }, [photo?.id]);
 
-  // Render live protected canvas whenever photo/config changes
+  // ---- Live preview scheduler -------------------------------------------
+  // Dragging a slider fires many changes per second. Previously every change
+  // started its own full render; they all ran to completion in parallel, piled
+  // up on the main thread (lag/freeze), drew straight into the visible canvas
+  // (half-drawn flicker) and could finish out of order. Now: at most one render
+  // runs at a time, only the newest request is kept while it runs, and each
+  // finished frame is drawn off-screen then copied to the screen in one step.
+  // The render itself (renderProtectedCanvas) is unchanged.
+  type PreviewRequest = {
+    photo: PhotoItem;
+    watermark: WatermarkConfig;
+    protection: ProtectionConfig;
+  };
+  const pendingPreviewRef = useRef<PreviewRequest | null>(null);
+  const previewBusyRef = useRef(false);
+  const previewGenRef = useRef(0);
+  const offscreenRef = useRef<HTMLCanvasElement | null>(null);
+
+  const pumpPreview = useCallback(async () => {
+    if (previewBusyRef.current) return;
+    previewBusyRef.current = true;
+    try {
+      while (pendingPreviewRef.current) {
+        const req = pendingPreviewRef.current;
+        pendingPreviewRef.current = null;
+        const gen = previewGenRef.current;
+        const off = offscreenRef.current ?? document.createElement('canvas');
+        offscreenRef.current = off;
+        try {
+          const size = await renderProtectedCanvas(off, req.photo.src, {
+            watermark: req.watermark,
+            protection: req.protection,
+            photoCode: getOriginalPhotoCode(req.photo.name, req.photo.code),
+            targetMaxEdge: req.protection.resizeMode === 'exact' ? undefined : 1360,
+            photoEdit: req.photo.edit,
+          });
+          const visible = afterCanvasRef.current;
+          // Photo cleared / component unmounted while rendering: drop the frame.
+          if (gen !== previewGenRef.current || !visible) continue;
+          if (visible.width !== off.width) visible.width = off.width;
+          if (visible.height !== off.height) visible.height = off.height;
+          const vctx = visible.getContext('2d');
+          if (vctx) {
+            vctx.clearRect(0, 0, visible.width, visible.height);
+            vctx.drawImage(off, 0, 0);
+          }
+          setRenderedSize({ w: size.width, h: size.height });
+          setDetectedFaces(size.detectedFaces ?? []);
+        } catch {
+          // keep the last good frame on screen
+        }
+      }
+    } finally {
+      previewBusyRef.current = false;
+      if (pendingPreviewRef.current) {
+        void pumpPreview();
+      } else {
+        setRendering(false);
+      }
+    }
+  }, []);
+
+  // Queue a render whenever photo/config changes (latest request wins)
   useEffect(() => {
-    if (!photo || !afterCanvasRef.current) {
+    if (!photo) {
+      previewGenRef.current += 1;
+      pendingPreviewRef.current = null;
       setDetectedFaces([]);
+      setRendering(false);
       return;
     }
-    let cancelled = false;
+    pendingPreviewRef.current = { photo, watermark, protection };
     setRendering(true);
+    void pumpPreview();
+  }, [photo, watermark, protection, pumpPreview]);
 
-    const previewMaxEdge = protection.resizeMode === 'exact' ? undefined : 1360;
-    const afterCanvas = afterCanvasRef.current;
-
-    const originalCode = getOriginalPhotoCode(photo.name, photo.code);
-    renderProtectedCanvas(afterCanvas, photo.src, {
-      watermark,
-      protection,
-      photoCode: originalCode,
-      targetMaxEdge: previewMaxEdge,
-      photoEdit: photo.edit,
-    })
-      .then((size) => {
-        if (cancelled) return;
-        setRenderedSize({ w: size.width, h: size.height });
-        setDetectedFaces(size.detectedFaces ?? []);
-        setRendering(false);
-      })
-      .catch(() => {
-        if (!cancelled) setRendering(false);
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [photo, watermark, protection]);
+  // Drop any in-flight frame when the stage unmounts and free the buffer
+  useEffect(
+    () => () => {
+      previewGenRef.current += 1;
+      pendingPreviewRef.current = null;
+      const off = offscreenRef.current;
+      if (off) {
+        off.width = 0;
+        off.height = 0;
+      }
+    },
+    []
+  );
 
   const [exportedSize, setExportedSize] = useState<{ w: number; h: number } | null>(null);
 
-  // Estimate exported file size debounced so UI stays silky smooth
+  // Estimate exported file size. This is a full-resolution export, so it waits
+  // until the user pauses and never runs two at once (a newer request queued
+  // while one is running is processed right after it).
+  const estimateBusyRef = useRef(false);
+  const estimatePendingRef = useRef<PreviewRequest | null>(null);
+  const estimateGenRef = useRef(0);
+
+  const pumpEstimate = useCallback(async () => {
+    if (estimateBusyRef.current) return;
+    estimateBusyRef.current = true;
+    try {
+      while (estimatePendingRef.current) {
+        const req = estimatePendingRef.current;
+        estimatePendingRef.current = null;
+        const gen = estimateGenRef.current;
+        try {
+          const { blob, width, height } = await exportPhotoBlob(
+            req.photo,
+            req.watermark,
+            req.protection
+          );
+          // Only show the result if nothing newer was asked for meanwhile
+          if (gen === estimateGenRef.current && !estimatePendingRef.current) {
+            setEstimatedBytes(blob.size);
+            setExportedSize({ w: width, h: height });
+          }
+        } catch {
+          // ignore – estimate is informational only
+        }
+      }
+    } finally {
+      estimateBusyRef.current = false;
+      if (estimatePendingRef.current) void pumpEstimate();
+    }
+  }, []);
+
   useEffect(() => {
+    estimateGenRef.current += 1;
     if (!photo) {
+      estimatePendingRef.current = null;
       setEstimatedBytes(null);
       setExportedSize(null);
       return;
     }
-    let cancelled = false;
     const timer = window.setTimeout(() => {
-      exportPhotoBlob(photo, watermark, protection)
-        .then(({ blob, width, height }) => {
-          if (!cancelled) {
-            setEstimatedBytes(blob.size);
-            setExportedSize({ w: width, h: height });
-          }
-        })
-        .catch(() => {});
-    }, 350);
+      estimatePendingRef.current = { photo, watermark, protection };
+      void pumpEstimate();
+    }, 600);
     return () => {
-      cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [photo, watermark, protection]);
+  }, [photo, watermark, protection, pumpEstimate]);
 
   // Current effective scale (also when in "fit" mode)
   const getCurrentScale = useCallback((): number => {
