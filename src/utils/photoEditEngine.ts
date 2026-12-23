@@ -9,27 +9,32 @@ import type {
 import {
   type AutoSpotDetectOptions,
   blendLipTintPixel,
-  boxBlurRgba,
   clampByte,
   clampCropRect,
   computeAutoColorAdjustments,
   computeAutoLipMaskInRoi,
   computeColorAdjustedPixel,
   DEFAULT_COLOR_ADJUSTMENTS,
+  type DetectedAutoSpot,
   detectAutoSpotsInRgba,
   detectAutoTrimBounds,
-  evalBilinearBackdrop,
-  fitBilinearBackdropModel,
   FULL_CROP,
   getOrientedDimensions,
   hexToRgb,
   isColorModified,
   transformFaceZonesForEdit,
 } from './photoEditLogic';
+import {
+  detectBodySpotsInRgba,
+  flattenBackdropRgba,
+  healStrokeRegion,
+  smoothWrinkleRegion,
+} from './retouchCore';
 
 const AUTO_TRIM_MAX_DIM = 512;
 const AUTO_COLOR_MAX_DIM = 256;
 const AUTO_SPOT_MAX_DIM = 640;
+const BODY_SPOT_MAX_DIM = 1600; // moles on arms and legs are only a few pixels wide
 
 function loadImageQuick(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
@@ -145,7 +150,10 @@ export async function autoAnalyzePhotoColor(
 }
 
 /**
- * Ultra-fast (<20ms) automatic blemish/acne & uniform backdrop dust detector.
+ * Automatic blemish / mole / dust detector.
+ * - Faces: each face is scanned in its own crop, so heal spots are sized to the face and never
+ *   too large on full-body or group photos.
+ * - Arms, legs, neck: separate high resolution scan matched to the person's own skin colour.
  * Returns non-destructive spot_heal strokes prefixed with `auto_spot_` so users can
  * undo or clear all automatic dots separately from manual strokes.
  */
@@ -164,7 +172,7 @@ export async function autoDetectPhotoSpots(
   const crop = clampCropRect(edit.crop);
   const cropW = Math.max(24, Math.round(oriented.width * crop.w));
   const cropH = Math.max(24, Math.round(oriented.height * crop.h));
-  const scale = Math.min(1, AUTO_SPOT_MAX_DIM / Math.max(cropW, cropH));
+  const scale = Math.min(1, BODY_SPOT_MAX_DIM / Math.max(cropW, cropH));
   const dw = Math.max(24, Math.round(cropW * scale));
   const dh = Math.max(24, Math.round(cropH * scale));
   const ow = Math.max(dw, Math.round(dw / crop.w));
@@ -180,12 +188,82 @@ export async function autoDetectPhotoSpots(
   ctx.translate(-Math.round(crop.x * ow), -Math.round(crop.y * oh));
   drawOrientedSource(ctx, img, srcW, srcH, edit.rotation, edit.flipX, ow, oh);
   ctx.restore();
+  img.src = ''; // free the decoded original right away
 
-  const imgData = ctx.getImageData(0, 0, dw, dh);
-  const mappedFaces = transformFaceZonesForEdit(rawFaceZones, edit);
-  const spots = detectAutoSpotsInRgba(imgData.data, dw, dh, mappedFaces, options);
+  const faces = transformFaceZonesForEdit(rawFaceZones, edit);
+  const maxDim = Math.max(dw, dh);
+  const spots: DetectedAutoSpot[] = [];
+  const addSpots = (found: DetectedAutoSpot[]) => {
+    for (const s of found) {
+      const clash = spots.some(
+        (p) => Math.hypot((p.x - s.x) * dw, (p.y - s.y) * dh) < (p.radius + s.radius) * maxDim * 0.7
+      );
+      if (!clash) spots.push(s);
+    }
+  };
+
+  // Runs the 640px detector on one region of the working canvas
+  const part = document.createElement('canvas');
+  const scanRegion = (
+    x0: number,
+    y0: number,
+    rw: number,
+    rh: number,
+    opts: AutoSpotDetectOptions
+  ): DetectedAutoSpot[] => {
+    const k = Math.min(1, AUTO_SPOT_MAX_DIM / Math.max(rw, rh));
+    const pw = Math.max(24, Math.round(rw * k));
+    const ph = Math.max(24, Math.round(rh * k));
+    part.width = pw;
+    part.height = ph;
+    const pctx = part.getContext('2d', { willReadFrequently: true });
+    if (!pctx) return [];
+    pctx.imageSmoothingQuality = 'high';
+    pctx.drawImage(canvas, x0, y0, rw, rh, 0, 0, pw, ph);
+    const pt = (p?: { x: number; y: number }) =>
+      p && { x: (p.x * dw - x0) / rw, y: (p.y * dh - y0) / rh };
+    const zones: DetectedFaceZone[] = faces.map((f) => ({
+      ...f,
+      x: (f.x * dw - x0) / rw,
+      y: (f.y * dh - y0) / rh,
+      rx: (f.rx * dw) / rw,
+      ry: (f.ry * dh) / rh,
+      rightEye: pt(f.rightEye),
+      leftEye: pt(f.leftEye),
+      nose: pt(f.nose),
+      mouth: pt(f.mouth),
+      lipMask: undefined,
+    }));
+    const data = pctx.getImageData(0, 0, pw, ph).data;
+    return detectAutoSpotsInRgba(data, pw, ph, zones, opts).map((s) => ({
+      ...s,
+      x: (x0 + s.x * rw) / dw,
+      y: (y0 + s.y * rh) / dh,
+      radius: (s.radius * Math.max(rw, rh)) / maxDim,
+    }));
+  };
+
+  for (const f of faces) {
+    if (f.rx * dw < 16) continue; // too few pixels to tell a blemish from a feature
+    const x0 = Math.max(0, Math.floor((f.x - f.rx * 2.6) * dw));
+    const y0 = Math.max(0, Math.floor((f.y - f.ry * 2.6) * dh));
+    const x1 = Math.min(dw, Math.ceil((f.x + f.rx * 2.6) * dw));
+    const y1 = Math.min(dh, Math.ceil((f.y + f.ry * 2.6) * dh));
+    if (x1 - x0 < 24 || y1 - y0 < 24) continue;
+    addSpots(scanRegion(x0, y0, x1 - x0, y1 - y0, { ...options, includeBackdropDust: false }));
+  }
+
+  const full = ctx.getImageData(0, 0, dw, dh).data;
+  addSpots(detectBodySpotsInRgba(full, dw, dh, faces, { sensitivity: options.sensitivity }));
+
+  if (options.includeBackdropDust) {
+    addSpots(scanRegion(0, 0, dw, dh, options).filter((s) => s.kind === 'backdrop'));
+  }
+
   canvas.width = 0;
   canvas.height = 0;
+  part.width = 0;
+  part.height = 0;
 
   const stamp = Date.now();
   return spots.map((s, idx) => ({
@@ -193,7 +271,7 @@ export async function autoDetectPhotoSpots(
     tool: 'spot_heal',
     points: [{ x: s.x, y: s.y }],
     radius: s.radius,
-    strength: s.kind === 'backdrop' ? 0.96 : 0.90,
+    strength: 1,
   }));
 }
 
@@ -236,225 +314,63 @@ function distSqToStroke(
   return best;
 }
 
-/**
- * Upgraded Photoshop-style Spot Healing Brush:
- * 1) Samples the surrounding annular ring (1.10r .. 1.85r) with luminance outlier trimming
- *    so nearby hairs, shadows, or adjacent blemishes do NOT darken the healed spot.
- * 2) Transfers subtle high-frequency micro-texture/grain from the cleanest matching ring
- *    offset so healed skin retains natural pores instead of looking plasticky or blurred.
- */
+/** Reads the pixels around a stroke once, edits them in place and writes them back. */
+function editStrokeRegion(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  stroke: RetouchStroke,
+  pad: number,
+  edit: (data: Uint8ClampedArray, bw: number, bh: number, pts: Array<{ x: number; y: number }>) => void
+): void {
+  if (stroke.points.length === 0) return;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const p of stroke.points) {
+    minX = Math.min(minX, p.x * w);
+    minY = Math.min(minY, p.y * h);
+    maxX = Math.max(maxX, p.x * w);
+    maxY = Math.max(maxY, p.y * h);
+  }
+  const x0 = Math.max(0, Math.floor(minX - pad));
+  const y0 = Math.max(0, Math.floor(minY - pad));
+  const bw = Math.min(w - 1, Math.ceil(maxX + pad)) - x0 + 1;
+  const bh = Math.min(h - 1, Math.ceil(maxY + pad)) - y0 + 1;
+  if (bw < 4 || bh < 4) return;
+  const imgData = ctx.getImageData(x0, y0, bw, bh);
+  edit(imgData.data, bw, bh, stroke.points.map((p) => ({ x: p.x * w - x0, y: p.y * h - y0 })));
+  ctx.putImageData(imgData, x0, y0);
+}
+
+/** Spot healing brush: texture-preserving patch blended to the surrounding skin. */
 function applySpotHealStroke(
   ctx: CanvasRenderingContext2D,
   w: number,
   h: number,
   stroke: RetouchStroke
 ): void {
-  const maxDim = Math.max(w, h);
-  const r = Math.max(3, Math.round(stroke.radius * maxDim));
-  const outerR = Math.round(r * 1.55);
-  const strength = Math.max(0.1, Math.min(1, stroke.strength || 0.92));
-
-  const stepDist = Math.max(r * 0.55, 2);
-  const dabs: Array<{ x: number; y: number }> = [];
-  for (const p of stroke.points) {
-    const px = p.x * w;
-    const py = p.y * h;
-    if (dabs.length === 0) {
-      dabs.push({ x: px, y: py });
-    } else {
-      const last = dabs[dabs.length - 1];
-      if (Math.hypot(px - last.x, py - last.y) >= stepDist) {
-        dabs.push({ x: px, y: py });
-      }
-    }
-  }
-
-  for (const dab of dabs) {
-    const cx = Math.round(dab.x);
-    const cy = Math.round(dab.y);
-    const x0 = Math.max(0, cx - outerR);
-    const y0 = Math.max(0, cy - outerR);
-    const x1 = Math.min(w - 1, cx + outerR);
-    const y1 = Math.min(h - 1, cy + outerR);
-    const bw = x1 - x0 + 1;
-    const bh = y1 - y0 + 1;
-    if (bw < 4 || bh < 4) continue;
-
-    const imgData = ctx.getImageData(x0, y0, bw, bh);
-    const data = imgData.data;
-
-    // Sample annular ring (1.10r .. 1.85r)
-    const innerSq = (r * 1.1) ** 2;
-    const outerSq = outerR * outerR;
-    const ringR: number[] = [];
-    const ringG: number[] = [];
-    const ringB: number[] = [];
-    const ringLum: number[] = [];
-    const sampleStep = outerR > 26 ? 2 : 1;
-
-    for (let py = y0; py <= y1; py += sampleStep) {
-      for (let px = x0; px <= x1; px += sampleStep) {
-        const d2 = (px - cx) ** 2 + (py - cy) ** 2;
-        if (d2 >= innerSq && d2 <= outerSq) {
-          const idx = ((py - y0) * bw + (px - x0)) * 4;
-          const pr = data[idx];
-          const pg = data[idx + 1];
-          const pb = data[idx + 2];
-          ringR.push(pr);
-          ringG.push(pg);
-          ringB.push(pb);
-          ringLum.push(0.2126 * pr + 0.7152 * pg + 0.0722 * pb);
-        }
-      }
-    }
-    if (ringLum.length < 4) continue;
-
-    // Compute median luminance & MAD to reject outlier ring pixels (hair/shadow/neighbor spot)
-    const sortedLum = [...ringLum].sort((a, b) => a - b);
-    const medLum = sortedLum[sortedLum.length >> 1];
-    const devs = sortedLum.map((v) => Math.abs(v - medLum)).sort((a, b) => a - b);
-    const mad = Math.max(6, devs[devs.length >> 1] * 2.0);
-    const minCleanLum = medLum * 0.82;
-
-    let rs = 0;
-    let gs = 0;
-    let bs = 0;
-    let ls = 0;
-    let kept = 0;
-    for (let k = 0; k < ringLum.length; k++) {
-      if (Math.abs(ringLum[k] - medLum) <= mad && ringLum[k] >= minCleanLum) {
-        rs += ringR[k];
-        gs += ringG[k];
-        bs += ringB[k];
-        ls += ringLum[k];
-        kept++;
-      }
-    }
-    if (kept < 2) {
-      for (let k = 0; k < ringLum.length; k++) {
-        rs += ringR[k];
-        gs += ringG[k];
-        bs += ringB[k];
-        ls += ringLum[k];
-      }
-      kept = ringLum.length;
-    }
-
-    const avgR = rs / kept;
-    const avgG = gs / kept;
-    const avgB = bs / kept;
-    const avgLum = ls / kept;
-
-    // Fill spot with soft cosine feather + clean micro-texture transfer
-    const rSq = r * r;
-    for (let py = y0; py <= y1; py++) {
-      for (let px = x0; px <= x1; px++) {
-        const dx = px - cx;
-        const dy = py - cy;
-        const d2 = dx * dx + dy * dy;
-        if (d2 > rSq) continue;
-
-        const normDist = Math.sqrt(d2) / r;
-        const t = Math.max(0, Math.min(1, 1 - (normDist - 0.42) / 0.58));
-        const feather = (normDist < 0.42 ? 1 : Math.pow(t, 1.4)) * strength;
-
-        // Pull subtle high-frequency grain from mirrored outer clean ring
-        const mag = Math.max(0.001, Math.sqrt(d2));
-        const sampleDist = r * 1.42;
-        const sx = Math.min(x1, Math.max(x0, Math.round(cx + (dx / mag) * sampleDist))) - x0;
-        const sy = Math.min(y1, Math.max(y0, Math.round(cy + (dy / mag) * sampleDist))) - y0;
-        const sIdx = (sy * bw + sx) * 4;
-
-        const sLum =
-          0.2126 * data[sIdx] + 0.7152 * data[sIdx + 1] + 0.0722 * data[sIdx + 2];
-        const isCleanSource = Math.abs(sLum - medLum) <= mad * 1.1;
-
-        const grain = isCleanSource ? (sLum - avgLum) * 0.42 : 0;
-        const targetR = isCleanSource ? avgR * 0.76 + data[sIdx] * 0.24 + grain * 0.3 : avgR;
-        const targetG = isCleanSource ? avgG * 0.76 + data[sIdx + 1] * 0.24 + grain * 0.3 : avgG;
-        const targetB = isCleanSource ? avgB * 0.76 + data[sIdx + 2] * 0.24 + grain * 0.3 : avgB;
-
-        const idx = ((py - y0) * bw + (px - x0)) * 4;
-        data[idx] = clampByte(data[idx] * (1 - feather) + targetR * feather);
-        data[idx + 1] = clampByte(data[idx + 1] * (1 - feather) + targetG * feather);
-        data[idx + 2] = clampByte(data[idx + 2] * (1 - feather) + targetB * feather);
-      }
-    }
-
-    ctx.putImageData(imgData, x0, y0);
-  }
+  const r = Math.max(3, Math.round(stroke.radius * Math.max(w, h)));
+  const strength = Math.max(0.1, Math.min(1, (stroke.strength || 0.92) * 1.08));
+  editStrokeRegion(ctx, w, h, stroke, r * 4.7 + 8, (data, bw, bh, pts) =>
+    healStrokeRegion(data, bw, bh, pts, r, strength)
+  );
 }
 
-/**
- * Edge-preserving backdrop wrinkle smoothing brush.
- */
+/** Edge-preserving backdrop wrinkle smoothing brush. */
 function applyWrinkleSmoothStroke(
   ctx: CanvasRenderingContext2D,
   w: number,
   h: number,
   stroke: RetouchStroke
 ): void {
-  if (stroke.points.length === 0) return;
-  const maxDim = Math.max(w, h);
-  const r = Math.max(8, Math.round(stroke.radius * maxDim));
-  const blurRadius = Math.max(4, Math.min(24, Math.round(r * 0.42)));
+  const r = Math.max(8, Math.round(stroke.radius * Math.max(w, h)));
   const strength = Math.max(0.1, Math.min(1, stroke.strength || 0.75));
   const tol = Math.max(10, Math.min(95, stroke.tolerance ?? 38));
-  const tolSq = tol * tol * 3 * 1.5;
-
-  const pts = stroke.points.map((p) => ({ x: p.x * w, y: p.y * h }));
-  let minX = w;
-  let minY = h;
-  let maxX = 0;
-  let maxY = 0;
-  for (const p of pts) {
-    if (p.x < minX) minX = p.x;
-    if (p.y < minY) minY = p.y;
-    if (p.x > maxX) maxX = p.x;
-    if (p.y > maxY) maxY = p.y;
-  }
-
-  const pad = r + blurRadius;
-  const x0 = Math.max(0, Math.floor(minX - pad));
-  const y0 = Math.max(0, Math.floor(minY - pad));
-  const x1 = Math.min(w - 1, Math.ceil(maxX + pad));
-  const y1 = Math.min(h - 1, Math.ceil(maxY + pad));
-  const bw = x1 - x0 + 1;
-  const bh = y1 - y0 + 1;
-  if (bw < 4 || bh < 4) return;
-
-  const imgData = ctx.getImageData(x0, y0, bw, bh);
-  const src = imgData.data;
-  const blurred = boxBlurRgba(src, bw, bh, blurRadius);
-  const rSq = r * r;
-
-  for (let py = 0; py < bh; py++) {
-    const wy = y0 + py;
-    for (let px = 0; px < bw; px++) {
-      const wx = x0 + px;
-      const d2 = distSqToStroke(wx, wy, pts);
-      if (d2 > rSq) continue;
-
-      const idx = (py * bw + px) * 4;
-      const dr = src[idx] - blurred[idx];
-      const dg = src[idx + 1] - blurred[idx + 1];
-      const db = src[idx + 2] - blurred[idx + 2];
-      const diffSq = dr * dr + dg * dg + db * db;
-      // Preserve sharp edges (hair, shoulders, objects) while smoothing fabric wrinkles
-      const edgeWeight = Math.max(0, 1 - diffSq / tolSq);
-      if (edgeWeight <= 0.01) continue;
-
-      const norm = Math.sqrt(d2) / r;
-      const spatial = 1 - norm * norm;
-      const alpha = Math.min(1, spatial * edgeWeight * strength * 1.2);
-
-      src[idx] = clampByte(src[idx] * (1 - alpha) + blurred[idx] * alpha);
-      src[idx + 1] = clampByte(src[idx + 1] * (1 - alpha) + blurred[idx + 1] * alpha);
-      src[idx + 2] = clampByte(src[idx + 2] * (1 - alpha) + blurred[idx + 2] * alpha);
-    }
-  }
-
-  ctx.putImageData(imgData, x0, y0);
+  editStrokeRegion(ctx, w, h, stroke, r * 1.6, (data, bw, bh, pts) =>
+    smoothWrinkleRegion(data, bw, bh, pts, r, strength, tol)
+  );
 }
 
 /**
@@ -530,13 +446,7 @@ function applyLipTintStroke(
   ctx.putImageData(imgData, x0, y0);
 }
 
-/**
- * Pro Studio Backdrop Wrinkle Flattener (fast O(W*H)):
- * 1) Fits a 4-corner bilinear lighting falloff surface so softbox/window gradients stay natural.
- * 2) Runs 2-scale bilateral smoothing (broad fabric waves + medium creases).
- * 3) Locks sharp edges via Sobel luminance gradient so wispy hair, shoulders & props stay razor sharp.
- * 4) Protects detected BlazeFace faces, hair crowns, and tapered torso silhouettes.
- */
+/** Auto backdrop wrinkle flattener; faces, hair and body are protected (see retouchCore). */
 function applyAutoBackdropSmooth(
   ctx: CanvasRenderingContext2D,
   w: number,
@@ -545,119 +455,10 @@ function applyAutoBackdropSmooth(
   tolerance: number,
   faceZones?: DetectedFaceZone[]
 ): void {
-  // Perceptual boost: the same slider now flattens folds noticeably harder
-  const safeStr = 1 - Math.pow(1 - Math.max(0, Math.min(1, strength)), 1.7);
-  if (safeStr <= 0.02 || w < 16 || h < 16) return;
-
   const imgData = ctx.getImageData(0, 0, w, h);
-  const src = imgData.data;
-
-  // 4-corner median bilinear studio gradient model
-  const model = fitBilinearBackdropModel(src, w, h);
-
-  // Two-scale smoothing: broad blur removes deep folds, medium blur cleans crease ridges
-  const maxDim = Math.max(w, h);
-  const blurBroad = boxBlurRgba(src, w, h, Math.max(10, Math.min(44, Math.round(maxDim * 0.04))));
-  const blurFine = boxBlurRgba(src, w, h, Math.max(5, Math.min(20, Math.round(maxDim * 0.016))));
-
-  // Precompute fast luminance array for Sobel gradient lock
-  const lum = new Float32Array(w * h);
-  for (let i = 0, p = 0; i < src.length; i += 4, p++) {
-    lum[p] = 0.2126 * src[i] + 0.7152 * src[i + 1] + 0.0722 * src[i + 2];
+  if (flattenBackdropRgba(imgData.data, w, h, strength, tolerance, faceZones ?? [])) {
+    ctx.putImageData(imgData, 0, 0);
   }
-
-  const tolSq = Math.max(12, tolerance * 1.4) ** 2 * 3;
-  const edgeTolSq = Math.max(10, tolerance * 1.2) ** 2 * 3;
-  const sobelCutoff = Math.max(28, tolerance * 2.0);
-  const hasFaces = Boolean(faceZones && faceZones.length > 0);
-
-  for (let y = 1; y < h - 1; y++) {
-    const ny = y / h;
-    const rowOff = y * w;
-    for (let x = 1; x < w - 1; x++) {
-      const nx = x / w;
-
-      // Protect face + hair halo above face + tapered shoulder/torso silhouette
-      let subjectProtect = 0;
-      if (hasFaces) {
-        for (const f of faceZones!) {
-          // Face + hair crown
-          const dx = (nx - f.x) / (f.rx * 1.55);
-          const dy = (ny - (f.y - f.ry * 0.22)) / (f.ry * 1.75);
-          const d2 = dx * dx + dy * dy;
-          if (d2 < 1.0) {
-            subjectProtect = Math.max(subjectProtect, Math.min(1, (1 - d2) * 2.2));
-          }
-          // Shoulders / torso
-          if (ny > f.y + f.ry * 0.3) {
-            const tx = (nx - f.x) / (f.rx * 2.35);
-            const ty = (ny - (f.y + f.ry * 2.1)) / (f.ry * 3.0);
-            const td2 = tx * tx + ty * ty;
-            if (td2 < 1.0) {
-              subjectProtect = Math.max(subjectProtect, Math.min(0.96, (1 - td2) * 1.8));
-            }
-          }
-        }
-      } else {
-        const cx = (nx - 0.5) / 0.28;
-        const cy = (ny - 0.56) / 0.38;
-        const cd2 = cx * cx + cy * cy;
-        if (cd2 < 1.0) subjectProtect = Math.min(0.85, (1 - cd2) * 1.5);
-      }
-      if (subjectProtect >= 0.96) continue;
-
-      const p = rowOff + x;
-      const idx = p * 4;
-
-      // Match pixel against local bilinear lighting surface (NOT a single flat RGB!)
-      const [br, bg, bb] = evalBilinearBackdrop(model, nx, ny);
-      const dbr = src[idx] - br;
-      const dbg = src[idx + 1] - bg;
-      const dbb = src[idx + 2] - bb;
-      const bgMatch = Math.max(0, 1 - (dbr * dbr + dbg * dbg + dbb * dbb) / tolSq);
-      if (bgMatch <= 0.02) continue;
-
-      // Sobel edge gradient lock preserves hair strands, clothing outlines, and studio props
-      const gx =
-        -lum[p - w - 1] + lum[p - w + 1] -
-        2 * lum[p - 1] + 2 * lum[p + 1] -
-        lum[p + w - 1] + lum[p + w + 1];
-      const gy =
-        -lum[p - w - 1] - 2 * lum[p - w] - lum[p - w + 1] +
-        lum[p + w - 1] + 2 * lum[p + w] + lum[p + w + 1];
-      const gMag = Math.hypot(gx, gy) * 0.25;
-      const sobelLock = Math.max(0, 1 - gMag / sobelCutoff);
-      if (sobelLock <= 0.02) continue;
-
-      // Blend target between broad wave flattening and fine crease removal
-      const targetR = blurBroad[idx] * 0.72 + blurFine[idx] * 0.28;
-      const targetG = blurBroad[idx + 1] * 0.72 + blurFine[idx + 1] * 0.28;
-      const targetB = blurBroad[idx + 2] * 0.72 + blurFine[idx + 2] * 0.28;
-
-      const edr = src[idx] - targetR;
-      const edg = src[idx + 1] - targetG;
-      const edb = src[idx + 2] - targetB;
-      const rangeWeight = Math.max(0, 1 - (edr * edr + edg * edg + edb * edb) / edgeTolSq);
-      if (rangeWeight <= 0.02) continue;
-
-      // Softly nudge flattened shadows a tiny bit closer to the ideal lighting plane
-      const planePull = safeStr * bgMatch * sobelLock * rangeWeight * 0.36;
-      const alpha = Math.min(
-        1,
-        safeStr * bgMatch * sobelLock * rangeWeight * (1 - subjectProtect) * 1.25
-      );
-
-      const finalR = targetR * (1 - planePull) + br * planePull;
-      const finalG = targetG * (1 - planePull) + bg * planePull;
-      const finalB = targetB * (1 - planePull) + bb * planePull;
-
-      src[idx] = clampByte(src[idx] * (1 - alpha) + finalR * alpha);
-      src[idx + 1] = clampByte(src[idx + 1] * (1 - alpha) + finalG * alpha);
-      src[idx + 2] = clampByte(src[idx + 2] * (1 - alpha) + finalB * alpha);
-    }
-  }
-
-  ctx.putImageData(imgData, 0, 0);
 }
 
 /**

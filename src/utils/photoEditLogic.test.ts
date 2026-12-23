@@ -16,7 +16,9 @@ import {
   getEditedOutputDimensions,
   hasActivePhotoEdit,
   hexToRgb,
+  isSameColor,
   isSkinToneRgb,
+  parseColorPresets,
   transformFaceZonesForEdit,
 } from './photoEditLogic.ts';
 
@@ -216,6 +218,26 @@ test('computeAutoColorAdjustments lifts dark underexposed warm image naturally',
   assert.ok(adj.shadows > 0, `expected shadow lift, got ${adj.shadows}`);
   assert.ok(adj.contrast > 0, `expected contrast recovery, got ${adj.contrast}`);
   assert.ok(adj.temperature < 0, `expected cool compensation for warm cast, got ${adj.temperature}`);
+});
+
+test('parseColorPresets round-trips saved presets and drops broken entries', () => {
+  const color = { ...DEFAULT_COLOR_ADJUSTMENTS, exposure: 12, temperature: -8, whiteBalance: 'custom' as const };
+  const saved = JSON.stringify([
+    { id: 'a', name: 'Studio', color },
+    { id: 'b', name: 'Hỏng' },
+    null,
+    { id: 'c', name: 'Lố', color: { exposure: 900, vignette: -5, contrast: 'x' } },
+  ]);
+  const list = parseColorPresets(saved);
+  assert.deepEqual(list.map((p) => p.id), ['a', 'c']);
+  assert.deepEqual(list[0].color, color);
+  assert.equal(isSameColor(list[0].color, color), true);
+  assert.equal(isSameColor(list[0].color, { ...color, colorEnabled: false }), false);
+  assert.equal(list[1].color.exposure, 100);
+  assert.equal(list[1].color.vignette, 0);
+  assert.equal(list[1].color.contrast, 0);
+  assert.deepEqual(parseColorPresets('{bad'), []);
+  assert.deepEqual(parseColorPresets(null), []);
 });
 
 test('isSkinToneRgb classifies warm skin tones and rejects blue/green backgrounds', () => {

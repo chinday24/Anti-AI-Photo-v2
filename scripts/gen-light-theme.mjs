@@ -26,8 +26,8 @@ const BLUE = [37, 99, 235]; // #2563EB
 const BLUE_NAVY = [96, 165, 250]; // #60A5FA (accent on navy)
 
 const TEXT = {
-  F4F3EF: '#111827', E4E4E7: '#1F2937', D4D4D8: '#374151', A1A1AA: '#6B7280',
-  '71717A': '#6B7280', '52525B': '#9CA3AF', '0B0B0C': '#FFFFFF',
+  F4F3EF: '#111827', E4E4E7: '#1F2937', D4D4D8: '#374151', A1A1AA: '#4B5563',
+  '71717A': '#4B5563', '52525B': '#6B7280', '0B0B0C': '#FFFFFF',
   F0B84F: '#1D4ED8', F6D58E: '#1D4ED8', F5E6C4: '#1E40AF', E4F7EA: '#166534',
   '4ADE80': '#16A34A', '86EFAC': '#15803D', BBF7D0: '#166534', FCA5A5: '#B91C1C',
   F87171: '#DC2626', F59E0B: '#B45309',
@@ -44,7 +44,7 @@ const RED = ['2A1A1A','3A2222','311A1A','231414','1A1111'];
 const RED_HOVER = ['3A2222','311A1A'];
 
 function bgLight(hex, hover) {
-  if (hex === '0E0E10') return '#1E293B'; // top navigation bar -> deep navy
+  if (hex === '0E0E10') return '#F8FAFC'; // sub-bars; the top <header> gets its own navy gradient
   if (hex === 'E5A93B') return '#2563EB';
   if (hex === 'F0B84F') return '#1D4ED8';
   if (WELL.includes(hex)) return '#F3F4F6';
@@ -280,6 +280,27 @@ html[data-theme="light"] input[type="range"].tone-slider:focus-visible::-webkit-
 }
 html[data-theme="light"] input[type="range"].tone-slider:focus-visible::-moz-range-thumb {
   box-shadow: 0 0 0 4px rgba(37, 99, 235, 0.25);
+}
+
+/* ---- Editor tool tabs: dark text on white, solid blue when active ---- */
+html[data-theme="light"] .edit-tool-tabs { background-color: #ffffff; }
+html[data-theme="light"] .edit-tool-tabs button {
+  color: #1f2937;
+  font-size: 11px;
+  font-weight: 600;
+}
+html[data-theme="light"] .edit-tool-tabs button:hover { background-color: #eff6ff; color: #1d4ed8; }
+html[data-theme="light"] .edit-tool-tabs button[aria-pressed="true"] {
+  background-color: #2563eb;
+  border-color: #2563eb;
+  color: #ffffff;
+}
+
+/* ---- "Chép gửi khách": larger, bolder label ---- */
+html[data-theme="light"] header .copy-client-btn { font-size: 13px; font-weight: 700; }
+html[data-theme="light"] header .copy-client-btn[class~="bg-[#E5A93B]"] {
+  background-image: linear-gradient(180deg, #2563eb 0%, #1d4ed8 100%);
+  color: #ffffff;
 }
 
 /* ---- Output action bar (bottom-right): white card instead of navy strip ---- */

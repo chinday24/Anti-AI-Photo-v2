@@ -158,6 +158,46 @@ export const COLOR_PRESETS: ColorPresetOption[] = [
   },
 ];
 
+const COLOR_KEYS = Object.keys(DEFAULT_COLOR_ADJUSTMENTS) as Array<
+  Exclude<keyof ColorAdjustments, 'whiteBalance' | 'colorEnabled'>
+>;
+
+/** Same visible result: every slider and the colour on/off switch match. */
+export function isSameColor(a: ColorAdjustments, b: ColorAdjustments): boolean {
+  return (
+    COLOR_KEYS.every((k) => a[k] === b[k]) &&
+    (a.colorEnabled !== false) === (b.colorEnabled !== false)
+  );
+}
+
+/** Reads saved user presets, dropping broken entries and clamping values to slider range. */
+export function parseColorPresets(raw: string | null): ColorPresetOption[] {
+  if (!raw) return [];
+  let list: unknown;
+  try {
+    list = JSON.parse(raw);
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(list)) return [];
+  const out: ColorPresetOption[] = [];
+  for (const item of list) {
+    const p = item as Partial<ColorPresetOption> | null;
+    if (!p || typeof p.id !== 'string' || typeof p.name !== 'string' || !p.color) continue;
+    const color: ColorAdjustments = { ...DEFAULT_COLOR_ADJUSTMENTS };
+    for (const k of COLOR_KEYS) {
+      const v = Number(p.color[k]);
+      const min = k === 'clarity' || k === 'vignette' ? 0 : -100;
+      color[k] = Number.isFinite(v) ? Math.max(min, Math.min(100, v)) : 0;
+    }
+    if (p.color.colorEnabled === false) color.colorEnabled = false;
+    const wb = p.color.whiteBalance;
+    if (wb === 'custom' || WHITE_BALANCE_OPTIONS.some((o) => o.id === wb)) color.whiteBalance = wb;
+    out.push({ id: p.id, name: p.name, color });
+  }
+  return out;
+}
+
 export const LIP_COLOR_SWATCHES: Array<{ name: string; hex: string }> = [
   { name: 'Đỏ thuần', hex: '#C8233C' },
   { name: 'Hồng phấn', hex: '#E87C9A' },

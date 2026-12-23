@@ -1389,13 +1389,16 @@ export default function App() {
     try {
       const canvas = document.createElement('canvas');
       const originalCode = getOriginalPhotoCode(activePhoto.name, activePhoto.code);
+      // Same render settings as the "Xem trước" stage, which always shows the watermark.
+      // Other tabs follow their own "Chèn Watermark" switch.
+      const withWatermark = activeView === 'studio' || exportIncludeWatermark;
       await renderProtectedCanvas(canvas, activePhoto.src, {
         watermark,
         protection,
         photoCode: originalCode,
-        targetMaxEdge: protection.resizeMode === 'exact' ? undefined : 1400,
+        targetMaxEdge: protection.resizeMode === 'exact' ? undefined : 1360,
         photoEdit: activePhoto.edit,
-        skipWatermark: !exportIncludeWatermark,
+        skipWatermark: !withWatermark,
       });
       const blob = await new Promise<Blob | null>((resolve) =>
         canvas.toBlob(resolve, 'image/png')
@@ -1414,7 +1417,7 @@ export default function App() {
       setCopiedFeedback(true);
       window.setTimeout(() => setCopiedFeedback(false), 2000);
       notify(
-        exportIncludeWatermark
+        withWatermark
           ? `Đã chép ${originalCode} có Watermark! Dán thẳng (Ctrl+V) vào Zalo / Messenger.`
           : `Đã chép ${originalCode} (chỉ ảnh đã sửa, không chèn Watermark)!`,
         'success'
@@ -1425,7 +1428,15 @@ export default function App() {
         'warn'
       );
     }
-  }, [activePhoto, watermark, protection, notify, ensureCanOutput]);
+  }, [
+    activePhoto,
+    activeView,
+    watermark,
+    protection,
+    exportIncludeWatermark,
+    notify,
+    ensureCanOutput,
+  ]);
 
   const handlePasteFromClipboardButton = useCallback(async () => {
     if (!navigator.clipboard?.read) {
@@ -2309,7 +2320,7 @@ export default function App() {
             type="button"
             disabled={!activePhoto}
             onClick={handleCopyActiveImage}
-            className={`inline-flex items-center gap-2 px-3.5 lg:px-4 py-2 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 ${
+            className={`copy-client-btn inline-flex items-center gap-2 px-3.5 lg:px-4 py-2 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 ${
               copiedFeedback
                 ? 'bg-[#22C55E] text-[#052E16]'
                 : 'bg-[#E5A93B] hover:bg-[#F0B84F] text-[#0B0B0C]'

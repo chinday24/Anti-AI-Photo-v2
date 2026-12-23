@@ -76,6 +76,7 @@ import {
   LIP_COLOR_SWATCHES,
   WHITE_BALANCE_OPTIONS,
 } from '../utils/photoEditLogic';
+import { CustomColorPresets } from './CustomColorPresets';
 import { Thumbnail } from './Thumbnail';
 
 export type EditorTool = 'crop' | 'color' | 'wrinkle' | 'lip' | 'heal';
@@ -1271,7 +1272,7 @@ export function PhotoEditorView({
           </span>
         </div>
 
-        <div className="grid grid-cols-5 gap-1 p-2 border-b border-white/[0.08] bg-[#0E0E10]">
+        <div className="edit-tool-tabs grid grid-cols-5 gap-1 p-2 border-b border-white/[0.08] bg-[#0E0E10]">
           {TOOLS.map((item) => {
             const Icon = item.icon;
             const active = tool === item.id;
@@ -1281,6 +1282,7 @@ export function PhotoEditorView({
                 type="button"
                 data-testid={`edit-tool-${item.id}`}
                 onClick={() => setTool(item.id)}
+                aria-pressed={active}
                 title={`${item.label} (${item.hint})`}
                 className={`flex flex-col items-center justify-center gap-1 py-2 rounded-lg text-[10px] font-medium transition-colors cursor-pointer whitespace-nowrap border ${
                   active
@@ -1508,6 +1510,12 @@ export function PhotoEditorView({
                   })}
                 </div>
               </div>
+
+              <CustomColorPresets
+                color={currentEdit.color}
+                onApply={(color) => commitEdit({ ...clonePhotoEdit(currentEdit), color })}
+                onNotify={onNotify}
+              />
 
               <div className="space-y-3 pt-1 border-t border-white/[0.07]">
                 <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#F6D58E]">
