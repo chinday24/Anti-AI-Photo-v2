@@ -390,3 +390,49 @@ test('transformFaceZonesForEdit maps rotation, flipX, and crop accurately', () =
   assert.ok(Math.abs(cropped[0].rx - 0.2) < 0.001);
 });
 
+test('transformFaceZonesForEdit carries the BiSeNet lip mask through rotation and flip', () => {
+  const cols = 20;
+  const rows = 20;
+  const data = new Uint8Array(cols * rows);
+  // Lip blob in the top-left quadrant of the mask box (source space)
+  for (let r = 2; r < 8; r++) for (let c = 2; c < 8; c++) data[r * cols + c] = 255;
+  const raw = [
+    {
+      x: 0.5,
+      y: 0.5,
+      rx: 0.2,
+      ry: 0.2,
+      lipMask: { x0: 0.2, y0: 0.2, w: 0.6, h: 0.6, cols, rows, data },
+    },
+  ];
+  const centroid = (m: { x0: number; y0: number; w: number; h: number; cols: number; rows: number; data: Uint8Array }) => {
+    let sx = 0;
+    let sy = 0;
+    let n = 0;
+    for (let r = 0; r < m.rows; r++) {
+      for (let c = 0; c < m.cols; c++) {
+        if (m.data[r * m.cols + c] > 127) {
+          sx += m.x0 + ((c + 0.5) / m.cols) * m.w;
+          sy += m.y0 + ((r + 0.5) / m.rows) * m.h;
+          n++;
+        }
+      }
+    }
+    return { x: sx / n, y: sy / n };
+  };
+
+  const none = transformFaceZonesForEdit(raw, { crop: { x: 0, y: 0, w: 1, h: 1 }, rotation: 0, flipX: false });
+  const c0 = centroid(none[0].lipMask!);
+  assert.ok(Math.abs(c0.x - 0.35) < 0.04 && Math.abs(c0.y - 0.35) < 0.04, `identity centroid ${c0.x},${c0.y}`);
+
+  // rotation 90: source (x, y) -> (1 - y, x) so (0.35, 0.35) -> (0.65, 0.35)
+  const rot = transformFaceZonesForEdit(raw, { crop: { x: 0, y: 0, w: 1, h: 1 }, rotation: 90, flipX: false });
+  const c90 = centroid(rot[0].lipMask!);
+  assert.ok(Math.abs(c90.x - 0.65) < 0.04 && Math.abs(c90.y - 0.35) < 0.04, `rot90 centroid ${c90.x},${c90.y}`);
+
+  // flipX: (0.35, 0.35) -> (0.65, 0.35)
+  const flip = transformFaceZonesForEdit(raw, { crop: { x: 0, y: 0, w: 1, h: 1 }, rotation: 0, flipX: true });
+  const cf = centroid(flip[0].lipMask!);
+  assert.ok(Math.abs(cf.x - 0.65) < 0.04 && Math.abs(cf.y - 0.35) < 0.04, `flip centroid ${cf.x},${cf.y}`);
+});
+

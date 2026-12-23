@@ -1,6 +1,7 @@
 import type {
   ColorAdjustments,
   DetectedFaceZone,
+  LipMask,
   PhotoCropRect,
   PhotoEditConfig,
   RetouchStroke,
@@ -660,6 +661,86 @@ function applyAutoBackdropSmooth(
 }
 
 /**
+ * Tints lips using a BiSeNet face-parsing mask (already mapped into output space).
+ * Returns false when the mask has no usable lip area so the caller can fall back.
+ */
+function applyParsedLipMask(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  mask: LipMask,
+  lipRgb: [number, number, number],
+  opacity: number,
+  gloss: number
+): boolean {
+  const { cols, rows, data: md } = mask;
+  let minC = cols;
+  let minR = rows;
+  let maxC = -1;
+  let maxR = -1;
+  let strong = 0;
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      if (md[r * cols + c] > 40) {
+        strong++;
+        if (c < minC) minC = c;
+        if (c > maxC) maxC = c;
+        if (r < minR) minR = r;
+        if (r > maxR) maxR = r;
+      }
+    }
+  }
+  if (strong < 6 || maxC < 0) return false;
+
+  const x0 = Math.max(0, Math.floor((mask.x0 + (minC / cols) * mask.w) * w) - 3);
+  const x1 = Math.min(w - 1, Math.ceil((mask.x0 + ((maxC + 1) / cols) * mask.w) * w) + 3);
+  const y0 = Math.max(0, Math.floor((mask.y0 + (minR / rows) * mask.h) * h) - 3);
+  const y1 = Math.min(h - 1, Math.ceil((mask.y0 + ((maxR + 1) / rows) * mask.h) * h) + 3);
+  const bw = x1 - x0 + 1;
+  const bh = y1 - y0 + 1;
+  if (bw < 4 || bh < 3) return false;
+
+  const imgData = ctx.getImageData(x0, y0, bw, bh);
+  const px = imgData.data;
+  let touched = 0;
+
+  for (let y = 0; y < bh; y++) {
+    const fy = (((y0 + y + 0.5) / h - mask.y0) / mask.h) * rows - 0.5;
+    if (fy < -0.5 || fy > rows - 0.5) continue;
+    const ry0 = Math.max(0, Math.min(rows - 1, Math.floor(fy)));
+    const ry1 = Math.min(rows - 1, ry0 + 1);
+    const ty = Math.max(0, Math.min(1, fy - ry0));
+    for (let x = 0; x < bw; x++) {
+      const fx = (((x0 + x + 0.5) / w - mask.x0) / mask.w) * cols - 0.5;
+      if (fx < -0.5 || fx > cols - 0.5) continue;
+      const cx0 = Math.max(0, Math.min(cols - 1, Math.floor(fx)));
+      const cx1 = Math.min(cols - 1, cx0 + 1);
+      const tx = Math.max(0, Math.min(1, fx - cx0));
+      const a = md[ry0 * cols + cx0];
+      const b = md[ry0 * cols + cx1];
+      const c = md[ry1 * cols + cx0];
+      const d = md[ry1 * cols + cx1];
+      const v = ((a * (1 - tx) + b * tx) * (1 - ty) + (c * (1 - tx) + d * tx) * ty) / 255;
+      // Smoothstep edge: clean lip contour without hard cut-out
+      const t = Math.max(0, Math.min(1, (v - 0.14) / 0.6));
+      const m = t * t * (3 - 2 * t);
+      if (m <= 0.01) continue;
+
+      const i = (y * bw + x) * 4;
+      const [nr, ng, nb] = blendLipTintPixel(px[i], px[i + 1], px[i + 2], lipRgb, m * opacity, gloss);
+      px[i] = nr;
+      px[i + 1] = ng;
+      px[i + 2] = nb;
+      touched++;
+    }
+  }
+
+  if (touched === 0) return false;
+  ctx.putImageData(imgData, x0, y0);
+  return true;
+}
+
+/**
  * Self-calibrating automatic lip tint powered by BlazeFace mouth ROI +
  * relative cheek-to-lip chrominance segmentation (zero extra model downloads).
  */
@@ -711,6 +792,10 @@ function applyAutoLipTint(
   };
 
   for (const f of faceZones) {
+    // Preferred: exact BiSeNet upper/lower-lip mask. Falls through to the heuristic if unusable.
+    if (f.lipMask && applyParsedLipMask(ctx, w, h, f.lipMask, lipRgb, safeOp, safeGloss)) {
+      continue;
+    }
     // Anchor mouth ROI directly on exact BlazeFace mouth keypoint when available!
     const eyeDistPx =
       f.leftEye && f.rightEye

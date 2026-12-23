@@ -20,7 +20,19 @@ export interface DetectedFacePoint {
   y: number; // 0..1 normalized
 }
 
+/** Soft lip mask produced by BiSeNet face parsing (normalized coordinates of the owning image). */
+export interface LipMask {
+  x0: number; // normalized left of the mask box (may be < 0 near image edges)
+  y0: number; // normalized top
+  w: number; // normalized width
+  h: number; // normalized height
+  cols: number;
+  rows: number;
+  data: Uint8Array; // cols*rows, 0..255 lip probability
+}
+
 export interface DetectedFaceZone {
+  lipMask?: LipMask;
   x: number; // 0..1 center X
   y: number; // 0..1 center Y
   rx: number; // 0..0.5 radius X (unpadded base radius)

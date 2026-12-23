@@ -11,6 +11,7 @@ import {
   detectFacesFromDrawable,
   expandAndFilterFaceZones,
 } from '../services/faceDetector';
+import { attachLipParsing } from '../services/faceParsing';
 import { renderEditedToCanvas } from './photoEditEngine';
 import { hasActivePhotoEdit } from './photoEditLogic';
 
@@ -427,6 +428,16 @@ export async function renderProtectedCanvas(
           rawDrawable.width,
           rawDrawable.height
         ).catch(() => undefined);
+      }
+      // BiSeNet exact lip mask (cached; silently skipped if the model is unavailable)
+      if (options.photoEdit.autoLipEnabled && editFaceZones && editFaceZones.length > 0) {
+        editFaceZones = await attachLipParsing(
+          photoSrc,
+          rawDrawable.source,
+          rawDrawable.width,
+          rawDrawable.height,
+          editFaceZones
+        ).catch(() => editFaceZones);
       }
       editedCanvas = acquireExportCanvas();
       renderEditedToCanvas(

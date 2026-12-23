@@ -1,6 +1,7 @@
 import type {
   ColorAdjustments,
   DetectedFaceZone,
+  LipMask,
   PhotoCropRect,
   PhotoEditConfig,
 } from '../types/studio';
@@ -886,10 +887,90 @@ export function transformFaceZonesForEdit(
       leftEye: transformPoint(f.leftEye),
       nose: transformPoint(f.nose),
       mouth: transformPoint(f.mouth),
+      lipMask: f.lipMask ? transformLipMask(f.lipMask, edit, crop, transformPoint) : undefined,
     });
   }
 
   return out;
+}
+
+/**
+ * Resamples a source-space lip mask into rotated / flipped / cropped output space
+ * (inverse mapping, bilinear) so the BiSeNet mask follows every edit exactly.
+ */
+function transformLipMask(
+  mask: LipMask,
+  edit: Pick<PhotoEditConfig, 'rotation' | 'flipX'>,
+  crop: PhotoCropRect,
+  forward: (pt?: { x: number; y: number }) => { x: number; y: number } | undefined
+): LipMask | undefined {
+  const corners = [
+    forward({ x: mask.x0, y: mask.y0 }),
+    forward({ x: mask.x0 + mask.w, y: mask.y0 }),
+    forward({ x: mask.x0, y: mask.y0 + mask.h }),
+    forward({ x: mask.x0 + mask.w, y: mask.y0 + mask.h }),
+  ];
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const c of corners) {
+    if (!c) return undefined;
+    if (c.x < minX) minX = c.x;
+    if (c.y < minY) minY = c.y;
+    if (c.x > maxX) maxX = c.x;
+    if (c.y > maxY) maxY = c.y;
+  }
+  const ow = maxX - minX;
+  const oh = maxY - minY;
+  if (ow <= 0 || oh <= 0) return undefined;
+
+  const cols = mask.cols;
+  const rows = mask.rows;
+  const data = new Uint8Array(cols * rows);
+
+  for (let v = 0; v < rows; v++) {
+    const oy = minY + ((v + 0.5) / rows) * oh;
+    for (let u = 0; u < cols; u++) {
+      const ox = minX + ((u + 0.5) / cols) * ow;
+      // output (cropped) -> full oriented image
+      let px = ox * crop.w + crop.x;
+      const py = oy * crop.h + crop.y;
+      if (edit.flipX) px = 1 - px;
+      // undo rotation -> source normalized
+      let sx = px;
+      let sy = py;
+      if (edit.rotation === 90) {
+        sx = py;
+        sy = 1 - px;
+      } else if (edit.rotation === 180) {
+        sx = 1 - px;
+        sy = 1 - py;
+      } else if (edit.rotation === 270) {
+        sx = 1 - py;
+        sy = px;
+      }
+      // sample source mask bilinearly
+      const fx = ((sx - mask.x0) / mask.w) * cols - 0.5;
+      const fy = ((sy - mask.y0) / mask.h) * rows - 0.5;
+      if (fx < -0.5 || fy < -0.5 || fx > cols - 0.5 || fy > rows - 0.5) continue;
+      const x0 = Math.max(0, Math.min(cols - 1, Math.floor(fx)));
+      const y0 = Math.max(0, Math.min(rows - 1, Math.floor(fy)));
+      const x1 = Math.min(cols - 1, x0 + 1);
+      const y1 = Math.min(rows - 1, y0 + 1);
+      const tx = Math.max(0, Math.min(1, fx - x0));
+      const ty = Math.max(0, Math.min(1, fy - y0));
+      const a = mask.data[y0 * cols + x0];
+      const b = mask.data[y0 * cols + x1];
+      const c = mask.data[y1 * cols + x0];
+      const d = mask.data[y1 * cols + x1];
+      data[v * cols + u] = Math.round(
+        (a * (1 - tx) + b * tx) * (1 - ty) + (c * (1 - tx) + d * tx) * ty
+      );
+    }
+  }
+
+  return { x0: minX, y0: minY, w: ow, h: oh, cols, rows, data };
 }
 
 /**

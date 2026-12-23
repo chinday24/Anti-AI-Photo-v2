@@ -7,7 +7,10 @@
   "type": "module",
   "main": "electron/main.cjs",
   "scripts": {
+    "setup:models": "node scripts/setup-models.mjs",
+    "predev": "node scripts/setup-models.mjs",
     "dev": "vite --port=3000 --host=0.0.0.0",
+    "prebuild": "node scripts/setup-models.mjs",
     "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js release",
@@ -26,6 +29,7 @@
     "firebase": "^13.5.1",
     "jszip": "^3.10.2",
     "lucide-react": "^0.546.0",
+    "onnxruntime-web": "^1.31.1",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
     "vite": "^8.3.0"

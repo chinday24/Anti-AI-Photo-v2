@@ -4,4 +4,7 @@ release/
 package-lock.json
 .env
 .env.*
+# AI assets installed by `npm run setup:models` (not stored in git)
+public/models/
+public/ort/
 *.log
