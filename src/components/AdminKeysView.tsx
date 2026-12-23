@@ -118,6 +118,8 @@ export function AdminKeysView({
   // Filter / Search / UI state
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+  const [deviceFilter, setDeviceFilter] = useState<'all' | 'unused' | 'used' | 'full'>('all');
+  const [sortMode, setSortMode] = useState<'newest' | 'expiry'>('newest');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
 
@@ -236,17 +238,30 @@ export function AdminKeysView({
   const filteredLicenses = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const now = Date.now();
-    return licenses.filter((item) => {
+    const list = licenses.filter((item) => {
       if (statusFilter !== 'all' && getLicenseHealth(item, now) !== statusFilter) {
         return false;
       }
+      if (deviceFilter === 'unused' && item.boundDevices.length > 0) return false;
+      if (deviceFilter === 'used' && item.boundDevices.length === 0) return false;
+      if (deviceFilter === 'full' && item.boundDevices.length < item.maxDevices) return false;
       if (!q) return true;
       return (
         item.key.toLowerCase().includes(q) ||
-        item.label.toLowerCase().includes(q)
+        item.label.toLowerCase().includes(q) ||
+        item.boundDevices.some((d) => d.toLowerCase().includes(q))
       );
     });
-  }, [licenses, searchQuery, statusFilter]);
+    if (sortMode === 'expiry') {
+      // Soonest expiry first; lifetime keys last
+      list.sort(
+        (a, b) =>
+          (a.isLifetime ? 8.64e15 : a.expiresAtMs ?? 0) -
+          (b.isLifetime ? 8.64e15 : b.expiresAtMs ?? 0)
+      );
+    }
+    return list;
+  }, [licenses, searchQuery, statusFilter, deviceFilter, sortMode]);
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1278,7 +1293,7 @@ export function AdminKeysView({
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Tìm theo mã key hoặc ghi chú..."
+              placeholder="Tìm theo mã key, ghi chú hoặc mã CPU..."
               className="w-full h-9 pl-9 pr-3 rounded-xl bg-[#121216] border border-white/[0.08] text-xs text-[#F4F3EF] placeholder:text-[#52525B] focus:border-[#E5A93B] focus:outline-none"
             />
           </div>
@@ -1307,6 +1322,26 @@ export function AdminKeysView({
                 {f.label}
               </button>
             ))}
+            <select
+              value={deviceFilter}
+              onChange={(e) => setDeviceFilter(e.target.value as typeof deviceFilter)}
+              className="h-8 px-2 rounded-lg bg-[#121216] border border-white/[0.08] text-xs text-[#D4D4D8] focus:outline-none cursor-pointer"
+              title="Lọc theo tình trạng thiết bị"
+            >
+              <option value="all">Mọi thiết bị</option>
+              <option value="unused">Chưa kích hoạt</option>
+              <option value="used">Đã gắn máy</option>
+              <option value="full">Đã đủ số máy</option>
+            </select>
+            <select
+              value={sortMode}
+              onChange={(e) => setSortMode(e.target.value as typeof sortMode)}
+              className="h-8 px-2 rounded-lg bg-[#121216] border border-white/[0.08] text-xs text-[#D4D4D8] focus:outline-none cursor-pointer"
+              title="Sắp xếp"
+            >
+              <option value="newest">Mới tạo trước</option>
+              <option value="expiry">Sắp hết hạn trước</option>
+            </select>
           </div>
         </div>
 

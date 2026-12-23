@@ -532,6 +532,16 @@ export async function activateLicenseKey(
     }
 
     const alreadyBound = record.boundDevices.includes(deviceId);
+    if (!alreadyBound && identity.verified === false) {
+      // Hardware read was degraded: binding this temporary ID would later count the
+      // same PC as a second device. Ask the user to retry instead.
+      return {
+        ok: false,
+        reason: 'error',
+        message:
+          'Chưa đọc được mã CPU của máy này (Windows đang bận). Vui lòng đợi vài giây rồi bấm kích hoạt lại.',
+      };
+    }
     if (!alreadyBound && record.boundDevices.length >= record.maxDevices) {
       return {
         ok: false,
@@ -872,6 +882,9 @@ export async function extendLicenseKey(
 ): Promise<LicenseRecord> {
   const days = Math.round(addDays);
   if (!Number.isFinite(days) || days === 0) return record;
+  if (record.isLifetime) {
+    throw new Error('Key vĩnh viễn không cần gia hạn. Hãy bấm biểu tượng ∞ nếu muốn chuyển về có thời hạn.');
+  }
   const nowMs = Date.now();
   const baseMs =
     !record.isLifetime && record.expiresAtMs && record.expiresAtMs > nowMs

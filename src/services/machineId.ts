@@ -12,6 +12,8 @@ export interface ResolvedMachineIdentity {
   rawCpuTag?: string;
   cpuLabel: string;
   source: MachineIdSource;
+  /** false = hardware read was degraded; this ID may differ from the stable one. Never bind it to a key. */
+  verified?: boolean;
 }
 
 let cachedIdentity: ResolvedMachineIdentity | null = null;
@@ -148,6 +150,7 @@ export async function getMachineIdentity(): Promise<ResolvedMachineIdentity> {
                 rawCpuTag: typeof hw.rawCpuTag === 'string' ? hw.rawCpuTag : '',
                 cpuLabel: (hw.cpuLabel || 'Windows PC').slice(0, 120),
                 source: 'hardware_cpu',
+                verified: hw.verified !== false,
               };
               const isVerified = hw.verified !== false;
               if (isVerified) {
@@ -178,11 +181,7 @@ export async function getMachineIdentity(): Promise<ResolvedMachineIdentity> {
           return prev;
         }
         if (lastUnverified) {
-          try {
-            localStorage.setItem(FALLBACK_MACHINE_KEY, JSON.stringify(lastUnverified));
-          } catch {
-            // ignore
-          }
+          // Do NOT persist: a degraded ID must never be remembered as this PC's stable ID.
           return lastUnverified;
         }
       }
