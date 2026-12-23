@@ -1,4 +1,4 @@
-const { app, BrowserWindow, shell, Menu, ipcMain, powerSaveBlocker, screen, session, dialog } = require('electron');
+const { app, BrowserWindow, shell, Menu, ipcMain, powerSaveBlocker, screen, session, dialog, safeStorage } = require('electron');
 const { execFile } = require('child_process');
 const crypto = require('crypto');
 const fs = require('fs');
@@ -385,6 +385,102 @@ function createWindow() {
     }
   });
 }
+
+
+const GOOGLE_TOKEN_FILE = () => path.join(app.getPath('userData'), 'google-oauth-refresh-token.bin');
+function readGoogleRefreshToken() {
+  try { if (!safeStorage.isEncryptionAvailable()) return null; return safeStorage.decryptString(fs.readFileSync(GOOGLE_TOKEN_FILE())); } catch { return null; }
+}
+function writeGoogleRefreshToken(token) {
+  if (!safeStorage.isEncryptionAvailable()) throw new Error('Windows không hỗ trợ lưu token Google an toàn trên máy này.');
+  fs.writeFileSync(GOOGLE_TOKEN_FILE(), safeStorage.encryptString(token));
+}
+ipcMain.handle('desktop:google-oauth-sign-in', async (event, options = {}) => {
+  if (!mainWindow || event.sender !== mainWindow.webContents) throw new Error('Yêu cầu đăng nhập không hợp lệ.');
+  const clientId = String(options.clientId || '').trim();
+  if (!/^[0-9]+-[a-zA-Z0-9_-]+\.apps\.googleusercontent\.com$/.test(clientId)) throw new Error('Google OAuth Desktop Client ID chưa được cấu hình hợp lệ.');
+  const state = crypto.randomBytes(32).toString('hex');
+  const verifier = crypto.randomBytes(48).toString('base64url');
+  const challenge = crypto.createHash('sha256').update(verifier).digest('base64url');
+  const server = http.createServer();
+  const result = await new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (err, value) => {
+      if (settled) return;
+      settled = true; clearTimeout(timeout);
+      try { server.close(); } catch {}
+      if (err) reject(err); else resolve(value);
+    };
+    const timeout = setTimeout(() => finish(new Error('Hết thời gian chờ đăng nhập Google. Vui lòng thử lại.')), 120000);
+    server.on('request', (req, res) => {
+      const callbackUrl = new URL(req.url || '/', 'http://127.0.0.1');
+      if (callbackUrl.pathname !== '/oauth2callback') { res.writeHead(404); res.end('Not found'); return; }
+      if (callbackUrl.searchParams.get('state') !== state) {
+        res.writeHead(400); res.end('OAuth state mismatch.');
+        finish(new Error('Xác thực phản hồi Google không hợp lệ (state mismatch).')); return;
+      }
+      const oauthError = callbackUrl.searchParams.get('error');
+      if (oauthError) {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end('<h2>Đăng nhập Google chưa hoàn tất. Bạn có thể đóng cửa sổ này.</h2>');
+        finish(new Error(oauthError === 'access_denied' ? 'Bạn đã huỷ cấp quyền Google Drive.' : 'Google OAuth: ' + oauthError)); return;
+      }
+      const code = callbackUrl.searchParams.get('code');
+      if (!code) { res.writeHead(400); res.end('Missing authorization code.'); finish(new Error('Google không trả về mã xác thực.')); return; }
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end('<!doctype html><meta charset="utf-8"><title>Anti AI Photo</title><body style="font:16px Arial;padding:40px;background:#111;color:#eee"><h2>Đăng nhập Google thành công</h2><p>Bạn có thể đóng cửa sổ này và quay lại Anti AI Photo.</p></body>');
+      finish(null, { code, redirectUri });
+    });
+    server.once('error', (err) => finish(err));
+    server.listen(0, '127.0.0.1', async () => {
+      const address = server.address();
+      if (!address || typeof address === 'string') { finish(new Error('Không thể khởi tạo cổng đăng nhập Google trên máy này.')); return; }
+      const redirectUri = 'http://127.0.0.1:' + address.port + '/oauth2callback';
+      const authorize = new URL('https://accounts.google.com/o/oauth2/v2/auth');
+      authorize.searchParams.set('client_id', clientId);
+      authorize.searchParams.set('redirect_uri', redirectUri);
+      authorize.searchParams.set('response_type', 'code');
+      authorize.searchParams.set('scope', 'openid email profile https://www.googleapis.com/auth/drive');
+      authorize.searchParams.set('code_challenge', challenge);
+      authorize.searchParams.set('code_challenge_method', 'S256');
+      authorize.searchParams.set('state', state);
+      authorize.searchParams.set('access_type', 'offline');
+      authorize.searchParams.set('prompt', (options.forceConsent || options.forceAccountPicker || !readGoogleRefreshToken()) ? 'consent select_account' : 'select_account');
+      if (options.loginHint) authorize.searchParams.set('login_hint', String(options.loginHint));
+      try { await shell.openExternal(authorize.toString()); }
+      catch { finish(new Error('Không mở được trình duyệt mặc định để đăng nhập Google.')); }
+    });
+  });
+  const tokenResponse = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ client_id: clientId, code: result.code, code_verifier: verifier, redirect_uri: result.redirectUri, grant_type: 'authorization_code' }),
+  });
+  const tokenData = await tokenResponse.json().catch(() => ({}));
+  if (!tokenResponse.ok || !tokenData.access_token) throw new Error(tokenData.error_description || tokenData.error || 'Google không cấp access token.');
+  if (tokenData.refresh_token) writeGoogleRefreshToken(tokenData.refresh_token);
+  return { accessToken: tokenData.access_token, expiresIn: tokenData.expires_in || 3600 };
+});
+ipcMain.handle('desktop:google-oauth-refresh', async (event, options = {}) => {
+  if (!mainWindow || event.sender !== mainWindow.webContents) throw new Error('Yêu cầu không hợp lệ.');
+  const clientId = String(options.clientId || '').trim();
+  const refreshToken = readGoogleRefreshToken();
+  if (!clientId || !refreshToken) return null;
+  const response = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ client_id: clientId, refresh_token: refreshToken, grant_type: 'refresh_token' }),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || !data.access_token) {
+    if (data.error === 'invalid_grant') { try { fs.unlinkSync(GOOGLE_TOKEN_FILE()); } catch {} }
+    return null;
+  }
+  return { accessToken: data.access_token, expiresIn: data.expires_in || 3600 };
+});
+ipcMain.handle('desktop:google-oauth-sign-out', async (event) => {
+  if (!mainWindow || event.sender !== mainWindow.webContents) return false;
+  try { fs.unlinkSync(GOOGLE_TOKEN_FILE()); } catch {}
+  return true;
+});
 
 // IPC handlers for safe desktop controls & preventing Windows sleep during 500-1200 photo exports
 ipcMain.on('desktop:set-export-active', (_event, active) => {
