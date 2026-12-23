@@ -239,6 +239,28 @@ service cloud.firestore {
     }
 
     // ===============================================================
+    // /accessRequests/{uid} — "I signed in and need Admin access" queue.
+    // A verified user may only write their own record (uid == auth.uid) with
+    // their own verified email; only Super Admins can read or clear them.
+    // Granting access still requires a Super Admin to create /admins/{uid}.
+    // ===============================================================
+    match /accessRequests/{uid} {
+      allow get, list: if isSuperAdmin();
+
+      allow create, update: if isValidId(uid)
+        && isVerifiedUser()
+        && uid == request.auth.uid
+        && request.auth.token.email is string
+        && incoming().keys().hasAll(['email', 'lastLoginAt'])
+        && incoming().keys().hasOnly(['email', 'lastLoginAt'])
+        && incoming().email is string
+        && incoming().email == request.auth.token.email.lower()
+        && incoming().lastLoginAt == request.time;
+
+      allow delete: if isValidId(uid) && isSuperAdmin();
+    }
+
+    // ===============================================================
     // /licenses/{keyId} — License Keys (No PII stored)
     // ===============================================================
     match /licenses/{keyId} {
