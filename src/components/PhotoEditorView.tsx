@@ -25,7 +25,7 @@ import {
   Wand2,
 } from 'lucide-react';
 import { detectFacesFromDrawable } from '../services/faceDetector';
-import { attachLipParsing } from '../services/faceParsing';
+import { attachLipMasks } from '../services/faceMeshLips';
 import type { IncomingPhotoFile } from './Filmstrip';
 import type {
   ColorAdjustments,
@@ -314,14 +314,14 @@ export function PhotoEditorView({
     };
   }, [photo?.src]);
 
-  // BiSeNet exact lip mask: computed lazily only while Auto môi is on (model loads once, results cached)
+  // Face Mesh lip mask: computed lazily only while Auto môi is on (model loads once, results cached)
   useEffect(() => {
     const loaded = loadedImgRef.current;
     if (!photo || !currentEdit.autoLipEnabled || !loaded || loaded.src !== photo.src) return;
     const faces = loaded.faces;
     if (!faces || faces.length === 0 || faces.every((f) => f.lipMask)) return;
     let cancelled = false;
-    void attachLipParsing(photo.src, loaded.img, loaded.img.naturalWidth, loaded.img.naturalHeight, faces)
+    void attachLipMasks(photo.src, loaded.img, loaded.img.naturalWidth, loaded.img.naturalHeight, faces)
       .then((withMasks) => {
         if (cancelled || loadedImgRef.current?.src !== photo.src) return;
         if (withMasks.some((f) => f.lipMask)) {

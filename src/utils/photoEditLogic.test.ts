@@ -390,7 +390,7 @@ test('transformFaceZonesForEdit maps rotation, flipX, and crop accurately', () =
   assert.ok(Math.abs(cropped[0].rx - 0.2) < 0.001);
 });
 
-test('transformFaceZonesForEdit carries the BiSeNet lip mask through rotation and flip', () => {
+test('transformFaceZonesForEdit carries the Face Mesh lip mask through rotation and flip', () => {
   const cols = 20;
   const rows = 20;
   const data = new Uint8Array(cols * rows);

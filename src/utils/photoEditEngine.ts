@@ -661,7 +661,7 @@ function applyAutoBackdropSmooth(
 }
 
 /**
- * Tints lips using a BiSeNet face-parsing mask (already mapped into output space).
+ * Tints lips using a Face Mesh mask (already mapped into output space).
  * Returns false when the mask has no usable lip area so the caller can fall back.
  */
 function applyParsedLipMask(
@@ -792,7 +792,7 @@ function applyAutoLipTint(
   };
 
   for (const f of faceZones) {
-    // Preferred: exact BiSeNet upper/lower-lip mask. Falls through to the heuristic if unusable.
+    // Preferred: exact Face Mesh upper/lower-lip mask. Falls through to the heuristic if unusable.
     if (f.lipMask && applyParsedLipMask(ctx, w, h, f.lipMask, lipRgb, safeOp, safeGloss)) {
       continue;
     }

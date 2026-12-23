@@ -896,7 +896,7 @@ export function transformFaceZonesForEdit(
 
 /**
  * Resamples a source-space lip mask into rotated / flipped / cropped output space
- * (inverse mapping, bilinear) so the BiSeNet mask follows every edit exactly.
+ * (inverse mapping, bilinear) so the Face Mesh mask follows every edit exactly.
  */
 function transformLipMask(
   mask: LipMask,
