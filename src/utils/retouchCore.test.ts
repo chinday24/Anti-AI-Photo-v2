@@ -162,3 +162,22 @@ test('detectBodySpotsInRgba finds arm moles only, not anatomy, hair or face feat
   assert.equal(spots.length, moles.length, `false hits: ${JSON.stringify(spots)}`);
   assert.deepEqual(detectBodySpotsInRgba(img, w, h, [], {}), []);
 });
+
+test('person mask keeps a limb that the face ovals do not cover', () => {
+  const [w, h] = [600, 750];
+  const limb = (nx: number, ny: number) => nx > 0.04 && nx < 0.2 && ny > 0.7 && ny < 0.8;
+  const img = studio(w, h, true);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      if (limb(x / w, y / h)) {
+        const v = 190 + ((x >> 3) % 2) * 6;
+        img.set([v, v - 6, v - 12, 255], (y * w + x) * 4);
+      }
+    }
+  }
+  const original = new Uint8ClampedArray(img);
+  const mask = paint(w, h, (x, y) => (limb(x / w, y / h) ? [255, 255, 255] : [0, 0, 0]));
+  flattenBackdropRgba(img, w, h, 0.72, 36, [FACE], { data: mask, width: w, height: h });
+  const inner = (nx: number, ny: number) => nx > 0.07 && nx < 0.17 && ny > 0.72 && ny < 0.78;
+  assert.equal(error(img, original, w, h, inner), 0);
+});

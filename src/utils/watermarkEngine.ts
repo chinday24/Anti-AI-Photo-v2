@@ -12,6 +12,7 @@ import {
   expandAndFilterFaceZones,
 } from '../services/faceDetector';
 import { attachLipMasks } from '../services/faceMeshLips';
+import { getPersonMask } from '../services/personSegmenter';
 import { renderEditedToCanvas } from './photoEditEngine';
 import { hasActivePhotoEdit } from './photoEditLogic';
 
@@ -427,6 +428,14 @@ export async function renderProtectedCanvas(
           editFaceZones
         ).catch(() => editFaceZones);
       }
+      const personMask = options.photoEdit.autoBackdropSmooth
+        ? await getPersonMask(
+            photoSrc,
+            rawDrawable.source,
+            rawDrawable.width,
+            rawDrawable.height
+          ).catch(() => null)
+        : null;
       editedCanvas = acquireExportCanvas();
       renderEditedToCanvas(
         rawDrawable.source,
@@ -437,6 +446,7 @@ export async function renderProtectedCanvas(
           maxEdge: options.targetMaxEdge,
           faceZones: editFaceZones,
           targetCanvas: editedCanvas,
+          personMask,
         }
       );
       baseSource = editedCanvas;

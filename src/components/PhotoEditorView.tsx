@@ -78,6 +78,7 @@ import {
 } from '../utils/photoEditLogic';
 import { CustomColorPresets } from './CustomColorPresets';
 import { Thumbnail } from './Thumbnail';
+import { getPersonMask } from '../services/personSegmenter';
 
 export type EditorTool = 'crop' | 'color' | 'wrinkle' | 'lip' | 'heal';
 
@@ -269,7 +270,12 @@ export function PhotoEditorView({
     return () => ro.disconnect();
   }, [photo?.id]);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const loadedImgRef = useRef<{ src: string; img: HTMLImageElement; faces?: DetectedFaceZone[] } | null>(null);
+  const loadedImgRef = useRef<{
+    src: string;
+    img: HTMLImageElement;
+    faces?: DetectedFaceZone[];
+    personMask?: HTMLCanvasElement | null;
+  } | null>(null);
   const [imgVersion, setImgVersion] = useState(0);
   const [canvasRect, setCanvasRect] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
   const [cursorPos, setCursorPos] = useState<{ x: number; y: number } | null>(null);
@@ -367,6 +373,24 @@ export function PhotoEditorView({
     };
   }, [photo?.src, currentEdit.autoLipEnabled, imgVersion]);
 
+  // Person mask for backdrop smoothing: computed only while it is switched on
+  useEffect(() => {
+    const loaded = loadedImgRef.current;
+    if (!photo || !currentEdit.autoBackdropSmooth || !loaded || loaded.src !== photo.src) return;
+    if (loaded.personMask !== undefined) return;
+    let cancelled = false;
+    void getPersonMask(photo.src, loaded.img, loaded.img.naturalWidth, loaded.img.naturalHeight)
+      .then((mask) => {
+        if (cancelled || loadedImgRef.current?.src !== photo.src) return;
+        loadedImgRef.current.personMask = mask;
+        if (mask) setImgVersion((v) => v + 1);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [photo?.src, currentEdit.autoBackdropSmooth, imgVersion]);
+
   const commitEdit = useCallback(
     (next: PhotoEditConfig, recordHistory = true) => {
       if (!photo) return;
@@ -455,6 +479,7 @@ export function PhotoEditorView({
       maxEdge: PREVIEW_MAX_EDGE,
       faceZones: loaded.faces,
       targetCanvas: canvas,
+      personMask: loaded.personMask,
     });
     setCanvasRect({ w: rendered.width, h: rendered.height });
   }, [photo, imgVersion, currentEdit, tool, showOriginal, draftStrokeTick]);

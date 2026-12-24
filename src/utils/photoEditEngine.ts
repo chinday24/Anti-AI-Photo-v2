@@ -27,6 +27,7 @@ import {
 import {
   detectBodySpotsInRgba,
   flattenBackdropRgba,
+  type PersonMask,
   healStrokeRegion,
   smoothWrinkleRegion,
 } from './retouchCore';
@@ -453,10 +454,11 @@ function applyAutoBackdropSmooth(
   h: number,
   strength: number,
   tolerance: number,
-  faceZones?: DetectedFaceZone[]
+  faceZones?: DetectedFaceZone[],
+  person?: PersonMask
 ): void {
   const imgData = ctx.getImageData(0, 0, w, h);
-  if (flattenBackdropRgba(imgData.data, w, h, strength, tolerance, faceZones ?? [])) {
+  if (flattenBackdropRgba(imgData.data, w, h, strength, tolerance, faceZones ?? [], person)) {
     ctx.putImageData(imgData, 0, 0);
   }
 }
@@ -723,6 +725,28 @@ export interface RenderEditOptions {
   maxEdge?: number; // e.g. 1200 for silky 60fps interactive preview, omit for full resolution export
   faceZones?: DetectedFaceZone[];
   targetCanvas?: HTMLCanvasElement;
+  personMask?: HTMLCanvasElement | null; // source-oriented, from getPersonMask()
+}
+
+/** Apply the same crop / rotate / flip as the photo to the person mask. */
+function orientPersonMask(
+  mask: HTMLCanvasElement,
+  edit: PhotoEditConfig,
+  crop: PhotoCropRect,
+  outW: number,
+  outH: number
+): PersonMask | undefined {
+  const scale = Math.min(1, 512 / Math.max(outW, outH));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(outW * scale));
+  canvas.height = Math.max(1, Math.round(outH * scale));
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return undefined;
+  const fullW = Math.max(1, Math.round(canvas.width / crop.w));
+  const fullH = Math.max(1, Math.round(canvas.height / crop.h));
+  ctx.translate(-Math.round(crop.x * fullW), -Math.round(crop.y * fullH));
+  drawOrientedSource(ctx, mask, mask.width, mask.height, edit.rotation, edit.flipX, fullW, fullH);
+  return ctx.getImageData(0, 0, canvas.width, canvas.height);
 }
 
 /**
@@ -794,7 +818,8 @@ export function renderEditedToCanvas(
       outH,
       edit.autoBackdropStrength,
       edit.autoBackdropTolerance || 36,
-      mappedFaces
+      mappedFaces,
+      opts.personMask ? orientPersonMask(opts.personMask, edit, crop, outW, outH) : undefined
     );
   }
 

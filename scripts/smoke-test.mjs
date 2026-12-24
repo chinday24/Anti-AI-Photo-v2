@@ -44,7 +44,9 @@ try {
     page.webSocketDebuggerUrl,
     `(async () => {
       const model = await fetch('/mediapipe/face_landmarker.task');
+      const person = await fetch('/mediapipe/selfie_multiclass_256x256.tflite');
       return {
+        personBytes: (await person.arrayBuffer()).byteLength,
         ui: document.querySelector('#root')?.children.length > 0,
         modelOk: model.ok,
         modelBytes: (await model.arrayBuffer()).byteLength,
@@ -54,6 +56,7 @@ try {
   console.log('[smoke-test]', result);
   if (!result?.ui) throw new Error('The UI did not render');
   if (!result.modelOk || result.modelBytes < 3_000_000) throw new Error('Face Mesh model is missing');
+  if (result.personBytes < 14_000_000) throw new Error('Person segmentation model is missing');
   console.log('[smoke-test] PASSED');
 } catch (err) {
   console.error('[smoke-test] FAILED:', err.message);

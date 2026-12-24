@@ -296,7 +296,8 @@ function computeBackdropField(
   width: number,
   height: number,
   tolerance: number,
-  faces: DetectedFaceZone[]
+  faces: DetectedFaceZone[],
+  person?: PersonMask
 ): SmoothField | null {
   const scale = Math.min(1, FIELD_MAX_DIM / Math.max(width, height));
   const w = Math.max(8, Math.round(width * scale));
@@ -330,6 +331,14 @@ function computeBackdropField(
         ) {
           z = 1;
         }
+      }
+      if (person) {
+        const mx = Math.min(person.width - 1, Math.floor(nx * person.width));
+        const my = Math.min(person.height - 1, Math.floor(ny * person.height));
+        const p = person.data[(my * person.width + mx) * 4];
+        if (p > 150) z = 2; // the model says person: never touch
+        else if (p > 60) z = Math.max(z, 1); // uncertain edge: be strict
+        else if (p < 20 && z === 1) z = 0; // clearly backdrop: smooth right up to the subject
       }
       zone[y * w + x] = z;
     }
@@ -445,6 +454,13 @@ function computeBackdropField(
   return { w, h, mask: soft, base, smooth };
 }
 
+/** Grey RGBA pixels aligned with the photo (any size): red 255 = person, 0 = backdrop. */
+export interface PersonMask {
+  data: Uint8ClampedArray;
+  width: number;
+  height: number;
+}
+
 /** Flattens backdrop wrinkles in place. Returns false when no backdrop was found. */
 export function flattenBackdropRgba(
   rgba: Uint8ClampedArray,
@@ -452,12 +468,13 @@ export function flattenBackdropRgba(
   h: number,
   strength: number,
   tolerance: number,
-  faces: DetectedFaceZone[] = []
+  faces: DetectedFaceZone[] = [],
+  person?: PersonMask
 ): boolean {
   const s = 1 - Math.pow(1 - clamp(strength, 0, 1), 2);
   if (s <= 0.02 || w < 16 || h < 16) return false;
   const tol = clamp(tolerance, 8, 80);
-  const field = computeBackdropField(rgba, w, h, tol, faces);
+  const field = computeBackdropField(rgba, w, h, tol, faces, person);
   if (!field) return false;
   compositeField(rgba, w, h, field, s, tol);
   return true;
