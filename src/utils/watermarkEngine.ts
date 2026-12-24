@@ -13,6 +13,7 @@ import {
 } from '../services/faceDetector';
 import { attachLipMasks } from '../services/faceMeshLips';
 import { getPersonMask } from '../services/personSegmenter';
+import { editHasAiStrokes, ensureAiPatch } from '../services/lamaInpainter';
 import { renderEditedToCanvas } from './photoEditEngine';
 import { hasActivePhotoEdit } from './photoEditLogic';
 
@@ -436,6 +437,16 @@ export async function renderProtectedCanvas(
             rawDrawable.height
           ).catch(() => null)
         : null;
+      // LaMa repairs for spots / AI erase (reuses the editor's result; null = classic healing)
+      const aiPatch = editHasAiStrokes(options.photoEdit)
+        ? await ensureAiPatch(
+            photoSrc,
+            rawDrawable.source,
+            rawDrawable.width,
+            rawDrawable.height,
+            options.photoEdit
+          )
+        : null;
       editedCanvas = acquireExportCanvas();
       renderEditedToCanvas(
         rawDrawable.source,
@@ -447,6 +458,7 @@ export async function renderProtectedCanvas(
           faceZones: editFaceZones,
           targetCanvas: editedCanvas,
           personMask,
+          aiPatch,
         }
       );
       baseSource = editedCanvas;

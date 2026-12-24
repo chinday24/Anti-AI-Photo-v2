@@ -7,4 +7,5 @@ package-lock.json
 # AI assets installed by `npm run setup:models` (not stored in git)
 public/mediapipe/face_landmarker.task
 public/mediapipe/selfie_multiclass_256x256.tflite
+public/models/lama_int4_int8_r4.onnx
 *.log

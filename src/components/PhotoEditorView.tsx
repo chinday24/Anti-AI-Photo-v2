@@ -79,6 +79,15 @@ import {
 import { CustomColorPresets } from './CustomColorPresets';
 import { Thumbnail } from './Thumbnail';
 import { getPersonMask } from '../services/personSegmenter';
+import {
+  type AiInpaintState,
+  editHasAiStrokes,
+  ensureAiPatch,
+  getAiInpaintState,
+  getCachedAiPatch,
+  preloadAiInpainter,
+  subscribeAiInpaintState,
+} from '../services/lamaInpainter';
 
 export type EditorTool = 'crop' | 'color' | 'wrinkle' | 'lip' | 'heal';
 
@@ -255,6 +264,14 @@ export function PhotoEditorView({
   const [lipRadius, setLipRadius] = useState(0.018);
   const [lipOpacity, setLipOpacity] = useState(0.55);
   const [lipGloss, setLipGloss] = useState(0.28);
+  // "Xoá bằng AI" brush (LaMa on the GPU), under Auto xoá nhăn; off = classic wrinkle brush
+  const [wrinkleAiBrush, setWrinkleAiBrush] = useState(false);
+  const [aiEraseRadius, setAiEraseRadius] = useState(0.03);
+  const [aiState, setAiState] = useState<AiInpaintState>(getAiInpaintState());
+  useEffect(() => subscribeAiInpaintState(setAiState), []);
+  useEffect(() => {
+    if (tool === 'heal' || (tool === 'wrinkle' && wrinkleAiBrush)) preloadAiInpainter();
+  }, [tool, wrinkleAiBrush]);
 
   // Undo / Redo per current photo
   const [undoStack, setUndoStack] = useState<PhotoEditConfig[]>([]);
@@ -283,6 +300,7 @@ export function PhotoEditorView({
     personMask?: HTMLCanvasElement | null;
   } | null>(null);
   const [imgVersion, setImgVersion] = useState(0);
+  const shownAiPatchRef = useRef<ReturnType<typeof getCachedAiPatch>>(null);
   const [canvasRect, setCanvasRect] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
   const [cursorPos, setCursorPos] = useState<{ x: number; y: number } | null>(null);
 
@@ -572,14 +590,34 @@ export function PhotoEditorView({
             : currentEdit.strokes,
         };
 
+    const shownAiPatch = getCachedAiPatch(photo.src);
     const rendered = renderEditedToCanvas(img, srcW, srcH, editToRender, {
       maxEdge: previewEdge,
       faceZones: loaded.faces,
       targetCanvas: canvas,
       personMask: loaded.personMask,
+      aiPatch: showOriginal ? null : shownAiPatch,
+      aiPending: aiState !== 'unavailable',
     });
+    shownAiPatchRef.current = shownAiPatch;
     setCanvasRect({ w: rendered.width, h: rendered.height });
-  }, [photo, imgVersion, currentEdit, tool, showOriginal, draftStrokeTick, previewEdge]);
+  }, [photo, imgVersion, currentEdit, tool, showOriginal, draftStrokeTick, previewEdge, aiState]);
+
+  // LaMa repairs spot / AI-erase strokes in the background, then the preview is redrawn
+  useEffect(() => {
+    const loaded = loadedImgRef.current;
+    if (!photo || !loaded || loaded.src !== photo.src || !editHasAiStrokes(currentEdit)) return;
+    const src = photo.src;
+    const timer = window.setTimeout(() => {
+      void ensureAiPatch(src, loaded.img, loaded.img.naturalWidth, loaded.img.naturalHeight, currentEdit).then(
+        (patch) => {
+          if (loadedImgRef.current?.src !== src) return;
+          if (patch && patch !== shownAiPatchRef.current) setImgVersion((v) => v + 1);
+        }
+      );
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [photo, currentEdit, imgVersion]);
 
   // Crop interactions
   const handleCropPointerDown = (handle: DragHandle, e: React.PointerEvent) => {
@@ -637,8 +675,15 @@ export function PhotoEditorView({
   };
 
   // Brush interactions
+  const aiEraseActive = tool === 'wrinkle' && wrinkleAiBrush && aiState !== 'unavailable';
   const activeBrushRadius =
-    tool === 'heal' ? healRadius : tool === 'wrinkle' ? wrinkleRadius : lipRadius;
+    tool === 'heal'
+      ? healRadius
+      : tool === 'wrinkle'
+        ? aiEraseActive
+          ? aiEraseRadius
+          : wrinkleRadius
+        : lipRadius;
 
   const getNormalizedPoint = (e: React.PointerEvent) => {
     const canvas = canvasRef.current;
@@ -665,18 +710,28 @@ export function PhotoEditorView({
     e.preventDefault();
     (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
 
-    const brushType: RetouchBrushTool =
-      tool === 'heal' ? 'spot_heal' : tool === 'wrinkle' ? 'wrinkle_smooth' : 'lip_tint';
+    const brushType: RetouchBrushTool = aiEraseActive
+      ? 'ai_erase'
+      : tool === 'heal'
+        ? 'spot_heal'
+        : tool === 'wrinkle'
+          ? 'wrinkle_smooth'
+          : 'lip_tint';
 
     activeStrokeRef.current = {
       id: `st_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       tool: brushType,
       points: [{ x: pt.x, y: pt.y }],
       radius: activeBrushRadius,
-      strength:
-        tool === 'heal' ? healStrength : tool === 'wrinkle' ? wrinkleStrength : lipOpacity,
+      strength: aiEraseActive
+        ? 1
+        : tool === 'heal'
+          ? healStrength
+          : tool === 'wrinkle'
+            ? wrinkleStrength
+            : lipOpacity,
       ...(tool === 'lip' ? { color: lipColor, gloss: lipGloss } : {}),
-      ...(tool === 'wrinkle' ? { tolerance: wrinkleTolerance } : {}),
+      ...(tool === 'wrinkle' && !aiEraseActive ? { tolerance: wrinkleTolerance } : {}),
     };
     setDraftStrokeTick((t) => t + 1);
   };
@@ -1050,6 +1105,7 @@ export function PhotoEditorView({
     autoHeal: currentEdit.strokes.filter((s) => s.tool === 'spot_heal' && s.id.startsWith('auto_spot_')).length,
     wrinkle: currentEdit.strokes.filter((s) => s.tool === 'wrinkle_smooth').length,
     lip: currentEdit.strokes.filter((s) => s.tool === 'lip_tint').length,
+    aiErase: currentEdit.strokes.filter((s) => s.tool === 'ai_erase').length,
   };
 
   // Cursor ring size in screen pixels
@@ -1861,10 +1917,70 @@ export function PhotoEditorView({
                 )}
               </div>
 
+              <div className="rounded-xl border border-[#E5A93B]/30 bg-[#E5A93B]/[0.06] p-3 space-y-2.5">
+                <button
+                  type="button"
+                  data-testid="ai-erase-btn"
+                  disabled={aiState === 'unavailable'}
+                  onClick={() => {
+                    const next = !wrinkleAiBrush;
+                    setWrinkleAiBrush(next);
+                    if (next) preloadAiInpainter();
+                  }}
+                  className={`w-full inline-flex items-center justify-center gap-2 py-2.5 px-3 rounded-lg text-xs font-semibold cursor-pointer transition-colors disabled:opacity-50 ${
+                    wrinkleAiBrush
+                      ? 'bg-[#E5A93B] hover:bg-[#F0B84F] text-[#0B0B0C]'
+                      : 'border border-[#E5A93B]/50 bg-[#19191D] hover:bg-[#232329] text-[#F6D58E]'
+                  }`}
+                >
+                  <Wand2 className="w-3.5 h-3.5" />
+                  <span>{wrinkleAiBrush ? 'Đang dùng cọ Xoá bằng AI (bấm để tắt)' : 'Xoá bằng AI'}</span>
+                </button>
+                <p className="text-[11px] text-[#A1A1AA] leading-relaxed">
+                  Tô lên <strong className="text-[#F4F3EF]">nếp nhăn sâu, vết bẩn, vật thừa</strong> trên phông: vùng tô hiện màu đỏ, AI sẽ vẽ lại chỗ đó (chạy trên card đồ hoạ, không cần mạng).
+                </p>
+                <div className="text-[11px] text-[#D4D4D8]">
+                  {aiState === 'unavailable'
+                    ? 'Máy này không chạy được AI (thiếu WebGPU). Hãy dùng cọ xoá nhăn thủ công bên dưới.'
+                    : aiState === 'loading'
+                      ? 'Đang nạp AI… (lần đầu mất vài giây)'
+                      : aiState === 'running'
+                        ? 'AI đang vá…'
+                        : aiState === 'ready'
+                          ? 'AI sẵn sàng.'
+                          : 'AI sẽ nạp khi bạn bật cọ.'}
+                </div>
+                {wrinkleAiBrush && (
+                  <EditSlider
+                    label="Cỡ cọ AI"
+                    value={Math.round(aiEraseRadius * 1000)}
+                    min={6}
+                    max={140}
+                    display={`${Math.round(aiEraseRadius * 1000)}`}
+                    onChange={(v) => setAiEraseRadius(v / 1000)}
+                  />
+                )}
+                {activeStrokeCounts.aiErase > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => clearStrokesByTool('ai_erase', 'xoá bằng AI')}
+                    className="w-full inline-flex items-center justify-center gap-1.5 py-2 rounded-lg border border-red-500/25 bg-red-500/10 text-xs text-red-200 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Xoá {activeStrokeCounts.aiErase} nét AI đã tô</span>
+                  </button>
+                )}
+              </div>
+
               <div className="space-y-3 pt-1 border-t border-white/[0.07]">
                 <div className="text-xs font-semibold text-[#F6D58E]">
                   Cọ xoá nhăn thủ công
                 </div>
+                {wrinkleAiBrush && (
+                  <p className="text-[11px] text-amber-200">
+                    Đang dùng cọ Xoá bằng AI. Tắt nút ở trên để quay lại cọ xoá nhăn thủ công.
+                  </p>
+                )}
                 <EditSlider
                   label="Cỡ cọ"
                   value={Math.round(wrinkleRadius * 1000)}

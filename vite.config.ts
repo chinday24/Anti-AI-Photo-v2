@@ -41,6 +41,8 @@ export default defineConfig(() => {
     // with HMR disabled cannot split React across mismatched .vite/deps hashes.
     optimizeDeps: {
       include: ['react', 'react-dom', 'react-dom/client', 'lucide-react'],
+      // Pre-bundling breaks onnxruntime-web's wasm file lookup in dev
+      exclude: ['onnxruntime-web'],
     },
     resolve: {
       dedupe: ['react', 'react-dom'],

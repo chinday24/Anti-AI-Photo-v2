@@ -33,5 +33,5 @@ jobs:
       - name: Tải file EXE lên mục kết quả
         uses: actions/upload-artifact@v4
         with:
-          name: Anti-AI-Photo-WindowsV2.0
+          name: Anti-AI-Photo-WindowsV3.0
           path: release/*.exe

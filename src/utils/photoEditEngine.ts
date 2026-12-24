@@ -749,11 +749,69 @@ function applyVignette(
   ctx.restore();
 }
 
+/** One repaired window; x/y/w/h are 0..1 of the cropped + oriented frame. */
+export interface AiPatchTile {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  canvas: HTMLCanvasElement; // transparent outside the repaired strokes
+}
+
+/** LaMa repairs for one photo, drawn in order on top of the cropped + oriented image. */
+export interface AiInpaintPatch {
+  geometryKey: string;
+  strokeIds: Set<string>;
+  tiles: AiPatchTile[];
+}
+
+/** Strokes the AI repaints (auto / manual spots and the AI erase brush). */
+export const isAiInpaintStroke = (s: RetouchStroke) => s.tool === 'spot_heal' || s.tool === 'ai_erase';
+
+export function aiPatchGeometryKey(edit: PhotoEditConfig): string {
+  const c = clampCropRect(edit.crop);
+  return [edit.rotation, edit.flipX ? 1 : 0, c.x, c.y, c.w, c.h].map((v) => Number(v).toFixed(5)).join('|');
+}
+
+/** A patch is only valid for the same framing, and only while all of its strokes still exist. */
+function usableAiPatch(patch: AiInpaintPatch | null | undefined, edit: PhotoEditConfig): AiInpaintPatch | null {
+  if (!patch || patch.strokeIds.size === 0 || patch.geometryKey !== aiPatchGeometryKey(edit)) return null;
+  const ids = new Set(edit.strokes.map((s) => s.id));
+  for (const id of patch.strokeIds) if (!ids.has(id)) return null;
+  return patch;
+}
+
 export interface RenderEditOptions {
   maxEdge?: number; // e.g. 1200 for silky 60fps interactive preview, omit for full resolution export
   faceZones?: DetectedFaceZone[];
   targetCanvas?: HTMLCanvasElement;
   personMask?: HTMLCanvasElement | null; // source-oriented, from getPersonMask()
+  aiPatch?: AiInpaintPatch | null; // from services/lamaInpainter
+  aiPending?: boolean; // editor preview: the model will repair AI-erase strokes, show them as a mask meanwhile
+}
+
+/** Cropped + oriented photo with no retouching, the input the AI repairs. */
+export function renderInpaintBase(
+  source: CanvasImageSource,
+  srcW: number,
+  srcH: number,
+  edit: PhotoEditConfig,
+  maxEdge: number
+): HTMLCanvasElement {
+  return renderEditedToCanvas(
+    source,
+    srcW,
+    srcH,
+    {
+      ...edit,
+      color: DEFAULT_COLOR_ADJUSTMENTS,
+      autoBackdropSmooth: false,
+      autoClothesSmooth: false,
+      autoLipEnabled: false,
+      strokes: [],
+    },
+    { maxEdge }
+  );
 }
 
 /** Apply the same crop / rotate / flip as the photo to the person mask. */
@@ -831,10 +889,27 @@ export function renderEditedToCanvas(
   // Transform raw face zones accurately into cropped/rotated/flipped coordinates
   const mappedFaces = transformFaceZonesForEdit(opts.faceZones, edit);
 
-  // Step 2: Spot healing (blemishes / dust / scratches)
+  // Step 2a: AI inpainting (LaMa) for spot / AI-erase strokes it has already repaired
+  const aiPatch = usableAiPatch(opts.aiPatch, edit);
+  if (aiPatch) {
+    ctx.save();
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    for (const t of aiPatch.tiles) {
+      ctx.drawImage(t.canvas, t.x * outW, t.y * outH, t.w * outW, t.h * outH);
+    }
+    ctx.restore();
+  }
+
+  // Step 2b: Classic spot healing for everything the AI has not covered (no GPU, still loading)
+  const pendingAiErase: RetouchStroke[] = [];
   for (const s of edit.strokes) {
+    if (aiPatch?.strokeIds.has(s.id)) continue;
     if (s.tool === 'spot_heal') {
       applySpotHealStroke(ctx, outW, outH, s);
+    } else if (s.tool === 'ai_erase') {
+      if (opts.aiPending) pendingAiErase.push(s);
+      else applySpotHealStroke(ctx, outW, outH, { ...s, strength: 1 });
     }
   }
 
@@ -925,6 +1000,23 @@ export function renderEditedToCanvas(
     if (adj.vignette > 0) {
       applyVignette(ctx, outW, outH, adj.vignette);
     }
+  }
+
+  // Editor preview only: AI-erase strokes waiting for the model are shown as a red mask
+  if (pendingAiErase.length > 0) {
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255, 64, 64, 0.45)';
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    const maxDim = Math.max(outW, outH);
+    for (const s of pendingAiErase) {
+      ctx.lineWidth = Math.max(2, s.radius * maxDim * 2);
+      ctx.beginPath();
+      s.points.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x * outW, p.y * outH) : ctx.lineTo(p.x * outW, p.y * outH)));
+      if (s.points.length === 1) ctx.lineTo(s.points[0].x * outW + 0.01, s.points[0].y * outH);
+      ctx.stroke();
+    }
+    ctx.restore();
   }
 
   return canvas;

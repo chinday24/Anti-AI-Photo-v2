@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /** CI check: start the packaged app, then confirm the UI renders and the Face Mesh model is served. */
 import { spawn, spawnSync } from 'node:child_process';
+import { readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
@@ -45,8 +46,10 @@ try {
     `(async () => {
       const model = await fetch('/mediapipe/face_landmarker.task');
       const person = await fetch('/mediapipe/selfie_multiclass_256x256.tflite');
+      const lama = await fetch('models/lama_int4_int8_r4.onnx');
       return {
         personBytes: (await person.arrayBuffer()).byteLength,
+        lamaBytes: (await lama.arrayBuffer()).byteLength,
         ui: document.querySelector('#root')?.children.length > 0,
         modelOk: model.ok,
         modelBytes: (await model.arrayBuffer()).byteLength,
@@ -57,6 +60,10 @@ try {
   if (!result?.ui) throw new Error('The UI did not render');
   if (!result.modelOk || result.modelBytes < 3_000_000) throw new Error('Face Mesh model is missing');
   if (result.personBytes < 14_000_000) throw new Error('Person segmentation model is missing');
+  if (result.lamaBytes < 30_000_000) throw new Error('LaMa (Xoá bằng AI) model is missing');
+  if (!readdirSync('dist/assets').some((f) => /^ort-wasm.*\.wasm$/.test(f))) {
+    throw new Error('onnxruntime wasm (Xoá bằng AI) is missing from the build');
+  }
   console.log('[smoke-test] PASSED');
 } catch (err) {
   console.error('[smoke-test] FAILED:', err.message);

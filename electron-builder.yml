@@ -9,6 +9,9 @@ files:
   - "!dist/assets/admin*"
   - electron/**/*
   - package.json
+  # The app is fully bundled by Vite and electron/*.cjs only uses Node built-ins,
+  # so no node_modules are needed at runtime (they added ~430 MB to app.asar)
+  - "!node_modules/**/*"
 asar: true
 compression: maximum
 publish: null

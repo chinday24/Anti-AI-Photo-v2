@@ -186,7 +186,8 @@ export type WhiteBalanceMode =
   | 'fluorescent'
   | 'custom';
 
-export type RetouchBrushTool = 'spot_heal' | 'wrinkle_smooth' | 'lip_tint';
+// ai_erase: repainted by the LaMa inpainting model (falls back to spot healing without a GPU)
+export type RetouchBrushTool = 'spot_heal' | 'wrinkle_smooth' | 'lip_tint' | 'ai_erase';
 
 export interface RetouchPoint {
   x: number; // 0..1 normalized on cropped+oriented image

@@ -3,6 +3,7 @@
  * Downloads the offline AI models that are NOT stored in git (Google's official files):
  *   public/mediapipe/face_landmarker.task              (Face Mesh, ~3.7 MB)
  *   public/mediapipe/selfie_multiclass_256x256.tflite  (person / backdrop, ~16 MB)
+ *   public/models/lama_int4_int8_r4.onnx                (LaMa AI erase, ~37 MB)
  *
  * Safe to run repeatedly. Usage:  npm run setup:models   (add --force to re-download)
  */
@@ -23,10 +24,17 @@ const MODELS = [
     url: `${base}/image_segmenter/selfie_multiclass_256x256/float32/latest/selfie_multiclass_256x256.tflite`,
     minBytes: 14_000_000,
   },
+  {
+    // LaMa inpainting (Apache-2.0), int4/int8 weights, used by "Xoá bằng AI" and spot repair
+    name: 'lama_int4_int8_r4.onnx',
+    dir: 'models',
+    url: 'https://huggingface.co/othytenk/lama-int4-int8/resolve/main/lama_int4_int8_r4.onnx',
+    minBytes: 30_000_000,
+  },
 ];
 
 for (const model of MODELS) {
-  const file = join(root, 'public', 'mediapipe', model.name);
+  const file = join(root, 'public', model.dir ?? 'mediapipe', model.name);
   try {
     if (!process.argv.includes('--force') && existsSync(file) && statSync(file).size > model.minBytes) {
       console.log(`[setup:models] ${model.name} OK.`);

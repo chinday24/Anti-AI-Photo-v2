@@ -66,6 +66,7 @@ const MIME_TYPES = {
   '.ttf': 'font/ttf',
   '.wasm': 'application/wasm',
   '.tflite': 'application/octet-stream',
+  '.onnx': 'application/octet-stream',
 };
 
 function startStaticServer(distDir) {
