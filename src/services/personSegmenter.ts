@@ -72,6 +72,7 @@ function segmentInto(
     const bg = background.getAsFloat32Array();
     const hairP = masks[1]?.getAsFloat32Array();
     const skin = masks[2]?.getAsFloat32Array();
+    const faceSkin = masks[3]?.getAsFloat32Array();
     const clothes = masks[4]?.getAsFloat32Array();
 
     const w = background.width;
@@ -90,7 +91,7 @@ function segmentInto(
         p * 4
       );
       const hv = Math.round((hairP?.[p] ?? 0) * 255);
-      hairImage.data.set([hv, hv, hv, 255], p * 4);
+      hairImage.data.set([hv, Math.round((faceSkin?.[p] ?? 0) * 255), 0, 255], p * 4);
       if (v > 150) {
         const x = p % w;
         const y = (p - x) / w;
@@ -121,7 +122,7 @@ function segmentInto(
   }
 }
 
-/** Hair confidence (grey) that belongs to a mask returned by getPersonMask(). */
+/** Red = hair, green = face skin, for a mask returned by getPersonMask(). */
 export function getHairMask(mask: HTMLCanvasElement): HTMLCanvasElement | null {
   return hairMasks.get(mask) ?? null;
 }

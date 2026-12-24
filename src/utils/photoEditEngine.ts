@@ -34,6 +34,8 @@ import {
 
 import { getHairMask, getPersonMask } from '../services/personSegmenter';
 import { touchesHair } from './hairGuard';
+import { flattenBackgroundRgba } from './backdropFlatten';
+import { isOnSkin } from './skinGate';
 import { smoothClothesRgba } from './clothesSmooth';
 
 const AUTO_TRIM_MAX_DIM = 512;
@@ -274,9 +276,15 @@ export async function autoDetectPhotoSpots(
   // Never heal on or right beside hair: it drags strands into a visible streak
   const hairCanvas = aiMask ? getHairMask(aiMask) : null;
   const hair = hairCanvas ? orientPersonMask(hairCanvas, edit, crop, dw, dh) : undefined;
-  const safeSpots = spots.filter(
-    (s) => !touchesHair(full, dw, dh, s.x * dw, s.y * dh, s.radius * maxDim, hair)
-  );
+  const skinMask = aiMask ? orientPersonMask(aiMask, edit, crop, dw, dh) : undefined;
+  const safeSpots = spots
+    .filter((s) => !touchesHair(full, dw, dh, s.x * dw, s.y * dh, s.radius * maxDim, hair))
+    // With the AI mask: blemishes must sit fully on skin, dust fully off the person
+    .filter(
+      (s) =>
+        !skinMask ||
+        isOnSkin(s.kind, s.x, s.y, (s.radius * maxDim) / dw, (s.radius * maxDim) / dh, skinMask, hair)
+    );
 
   canvas.width = 0;
   canvas.height = 0;
@@ -475,7 +483,10 @@ function applyAutoBackdropSmooth(
   person?: PersonMask
 ): void {
   const imgData = ctx.getImageData(0, 0, w, h);
-  if (flattenBackdropRgba(imgData.data, w, h, strength, tolerance, faceZones ?? [], person)) {
+  const plain = flattenBackdropRgba(imgData.data, w, h, strength, tolerance, faceZones ?? [], person);
+  // Printed / busy backdrops: the plain-fabric pass finds little, this one covers the rest
+  const busy = flattenBackgroundRgba(imgData.data, w, h, strength, tolerance, faceZones ?? [], person);
+  if (plain || busy) {
     ctx.putImageData(imgData, 0, 0);
   }
 }
