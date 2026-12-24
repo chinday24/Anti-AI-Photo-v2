@@ -1616,7 +1616,7 @@ export function PhotoEditorView({
 
       {/* Right Tool Inspector + Docked Batch Export Footer */}
       <aside className="flex flex-col shrink-0 lg:w-[336px] border-t lg:border-t-0 lg:border-l border-white/[0.08] bg-[#111113] overflow-hidden">
-        <div className="px-4 py-3 border-b border-white/[0.08] flex items-center justify-between">
+        <div className="h-12 shrink-0 px-4 border-b border-white/[0.06] flex items-center justify-between">
           <span className="text-[13px] font-semibold text-[#F4F3EF]">
             {TOOLS.find((t) => t.id === tool)?.label}
           </span>
