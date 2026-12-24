@@ -337,14 +337,30 @@ export function PhotoEditorView({
     return () => el.removeEventListener('wheel', onWheel);
   }, [photo?.id, zoomBy]);
 
-  // Drag to move the zoomed photo: right / middle button anywhere, or left button
-  // on the empty area and in tools that do not paint on the photo.
+  // Holding Ctrl turns the mouse into a "hand" for moving the zoomed photo
+  const [ctrlHeld, setCtrlHeld] = useState(false);
+  useEffect(() => {
+    const sync = (e: KeyboardEvent) => setCtrlHeld(e.ctrlKey || e.metaKey);
+    const release = () => setCtrlHeld(false);
+    window.addEventListener('keydown', sync);
+    window.addEventListener('keyup', sync);
+    window.addEventListener('blur', release);
+    return () => {
+      window.removeEventListener('keydown', sync);
+      window.removeEventListener('keyup', sync);
+      window.removeEventListener('blur', release);
+    };
+  }, []);
+
+  // Drag to move the zoomed photo: Ctrl + drag (any tool), right / middle button, or
+  // left button on the empty area and in tools that do not paint on the photo.
   const handleStagePointerDown = (e: React.PointerEvent) => {
     if (zoom <= 1) return;
     const target = e.target as HTMLElement;
-    if (target.closest('button')) return;
+    if (target.closest('button') && !((e.ctrlKey || e.metaKey) && zoomWrapRef.current?.contains(target))) return;
     const paints = tool === 'heal' || tool === 'wrinkle' || tool === 'lip' || tool === 'crop';
-    if (e.button === 0 && paints && zoomWrapRef.current?.contains(target)) return;
+    const hand = e.ctrlKey || e.metaKey;
+    if (e.button === 0 && !hand && paints && zoomWrapRef.current?.contains(target)) return;
     e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
     panDragRef.current = { x: e.clientX - view.x, y: e.clientY - view.y };
@@ -568,6 +584,7 @@ export function PhotoEditorView({
   // Crop interactions
   const handleCropPointerDown = (handle: DragHandle, e: React.PointerEvent) => {
     if (!photo || tool !== 'crop' || showOriginal) return;
+    if ((e.ctrlKey || e.metaKey) && zoom > 1) return; // let the stage move the photo
     e.stopPropagation();
     e.preventDefault();
     (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
@@ -642,6 +659,7 @@ export function PhotoEditorView({
 
   const handleCanvasPointerDown = (e: React.PointerEvent) => {
     if (!photo || !isBrushTool || showOriginal || e.button !== 0) return;
+    if ((e.ctrlKey || e.metaKey) && zoom > 1) return; // Ctrl + drag moves the photo
     const pt = getNormalizedPoint(e);
     if (!pt) return;
     e.preventDefault();
@@ -1193,7 +1211,9 @@ export function PhotoEditorView({
         {/* Canvas Preview Area */}
         <div
           ref={stageWrapRef}
-          className="relative flex-1 min-h-0 flex items-center justify-center p-4 overflow-hidden bg-[#09090B] select-none"
+          className={`relative flex-1 min-h-0 flex items-center justify-center p-4 overflow-hidden bg-[#09090B] select-none ${
+            ctrlHeld && zoom > 1 ? 'cursor-grab active:cursor-grabbing [&_*]:!cursor-grab' : ''
+          }`}
           onPointerDown={handleStagePointerDown}
           onPointerMove={handleStagePointerMove}
           onPointerUp={handleStagePointerUp}
@@ -1222,7 +1242,7 @@ export function PhotoEditorView({
               type="button"
               onClick={() => zoomBy(1.4)}
               disabled={zoom >= 8}
-              title="Phóng to (lăn chuột)"
+              title="Phóng to (lăn chuột) · giữ Ctrl rồi kéo để di chuyển"
               className="w-7 h-7 rounded text-base text-[#F4F3EF] hover:bg-white/[0.08] disabled:opacity-35 cursor-pointer"
             >
               +
