@@ -329,6 +329,8 @@ html[data-theme="light"] .edit-tool-tabs button[aria-pressed="true"] {
   border-color: #2563eb;
   color: #ffffff;
 }
+html[data-theme="light"] .edit-tool-tabs button.tool-reset-x { background-color: #374151; border-color: #ffffff; color: #ffffff; font-size: 11px; }
+html[data-theme="light"] .edit-tool-tabs button.tool-reset-x:hover { background-color: #dc2626; color: #ffffff; }
 
 /* ---- "Chép gửi khách": larger, bolder label ---- */
 html[data-theme="light"] header .copy-client-btn { font-size: 13px; font-weight: 700; }

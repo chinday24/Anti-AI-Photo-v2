@@ -79,6 +79,7 @@ import {
 import { CustomColorPresets } from './CustomColorPresets';
 import { Thumbnail } from './Thumbnail';
 import { getPersonMask } from '../services/personSegmenter';
+import { TOOL_KEYS, isToolActive, resetTool, restoreTool, type ToolKey } from '../utils/toolReset';
 import {
   type AiInpaintState,
   editHasAiStrokes,
@@ -578,6 +579,51 @@ export function PhotoEditorView({
     setUndoStack((prev) => [...prev.slice(-29), clonePhotoEdit(photo.edit)]);
     onUpdateEdit(photo.id, hasActivePhotoEdit(next) ? next : undefined);
   }, [onUpdateEdit, photo, redoStack]);
+
+  // Per-tool cancel with a short "undo" toast
+  const [resetToast, setResetToast] = useState<{
+    message: string;
+    photoId: string;
+    keys: ToolKey[];
+    previous: PhotoEditConfig;
+  } | null>(null);
+  const [confirmResetAll, setConfirmResetAll] = useState(false);
+  const activeTools = TOOL_KEYS.filter((key) => isToolActive(photo?.edit, key));
+  const toolName = (key: ToolKey) => TOOLS.find((t) => t.id === key)?.short ?? key;
+
+  useEffect(() => {
+    if (!resetToast) return;
+    const t = window.setTimeout(() => setResetToast(null), 5000);
+    return () => window.clearTimeout(t);
+  }, [resetToast]);
+
+  useEffect(() => setConfirmResetAll(false), [photo?.id]);
+
+  const resetTools = (keys: ToolKey[]) => {
+    if (!photo || batchProgress !== null || keys.length === 0) return;
+    const previous = clonePhotoEdit(photo.edit);
+    if (keys.includes('crop')) setDraftCrop(null);
+    commitEdit(keys.reduce((edit, key) => resetTool(edit, key), previous));
+    setConfirmResetAll(false);
+    setResetToast({
+      message:
+        keys.length === 1 ? `Đã hủy ${toolName(keys[0])}` : 'Đã hủy tất cả chỉnh sửa của ảnh này',
+      photoId: photo.id,
+      keys,
+      previous,
+    });
+  };
+
+  const undoReset = () => {
+    if (!resetToast || batchProgress !== null) return;
+    const { photoId, keys, previous } = resetToast;
+    setResetToast(null);
+    const target = allPhotos.find((p) => p.id === photoId);
+    if (!target) return;
+    const next = keys.reduce((edit, key) => restoreTool(edit, previous, key), clonePhotoEdit(target.edit));
+    if (photoId === photo?.id) commitEdit(next);
+    else onUpdateEdit(photoId, hasActivePhotoEdit(next) ? next : undefined);
+  };
 
   // Keyboard shortcuts
   useEffect(() => {
@@ -1583,15 +1629,16 @@ export function PhotoEditorView({
           {TOOLS.map((item) => {
             const Icon = item.icon;
             const active = tool === item.id;
+            const applied = activeTools.includes(item.id as ToolKey);
             return (
+              <div key={item.id} className="relative flex">
               <button
-                key={item.id}
                 type="button"
                 data-testid={`edit-tool-${item.id}`}
                 onClick={() => setTool(item.id)}
                 aria-pressed={active}
                 title={`${item.label} (${item.hint})`}
-                className={`flex flex-col items-center justify-center gap-1 py-2 rounded-lg text-[10px] font-medium transition-colors cursor-pointer whitespace-nowrap border ${
+                className={`flex-1 min-w-0 flex flex-col items-center justify-center gap-1 py-2 rounded-lg text-[10px] font-medium transition-colors cursor-pointer whitespace-nowrap border ${
                   active
                     ? 'bg-[#E5A93B]/15 border-[#E5A93B]/45 text-[#F6D58E]'
                     : 'bg-transparent border-transparent text-[#A1A1AA] hover:text-[#F4F3EF] hover:bg-white/[0.04]'
@@ -1600,9 +1647,118 @@ export function PhotoEditorView({
                 <Icon className="w-4 h-4 shrink-0" />
                 <span>{item.short}</span>
               </button>
+              {applied && (
+                <>
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute top-1 left-1 w-1.5 h-1.5 rounded-full bg-emerald-400"
+                  />
+                  <button
+                    type="button"
+                    data-testid={`reset-tool-x-${item.id}`}
+                    title={`Hủy riêng ${item.short}`}
+                    aria-label={`Hủy riêng ${item.short}`}
+                    disabled={batchBusy}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      resetTools([item.id as ToolKey]);
+                    }}
+                    className="tool-reset-x absolute -top-1 -right-1 w-4 h-4 flex items-center justify-center rounded-full bg-[#2A2A30] hover:bg-red-600 border border-white/20 text-[11px] leading-none text-white cursor-pointer disabled:opacity-40"
+                  >
+                    ×
+                  </button>
+                </>
+              )}
+              </div>
             );
           })}
         </div>
+
+        {/* Tools currently applied to this photo */}
+        {activeTools.length > 0 && (
+          <div
+            data-testid="applied-tools-bar"
+            className="flex flex-wrap items-center gap-1 px-3 py-2 border-b border-white/[0.08] text-[11px]"
+          >
+            <span className="text-[#A1A1AA]">Đang bật:</span>
+            {activeTools.map((key) => (
+              <button
+                key={key}
+                type="button"
+                title={`Hủy riêng ${toolName(key)}`}
+                disabled={batchBusy}
+                onClick={() => resetTools([key])}
+                className="px-2 py-0.5 rounded-full border border-white/[0.14] bg-[#19191D] hover:border-red-500/60 text-[#F4F3EF] cursor-pointer disabled:opacity-45"
+              >
+                {toolName(key)} ×
+              </button>
+            ))}
+            {activeTools.length >= 2 &&
+              (confirmResetAll ? (
+                <span className="ml-auto flex items-center gap-2">
+                  <button
+                    type="button"
+                    data-testid="reset-all-confirm-btn"
+                    disabled={batchBusy}
+                    onClick={() => resetTools(activeTools)}
+                    className="text-red-400 font-semibold cursor-pointer"
+                  >
+                    Hủy hết
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmResetAll(false)}
+                    className="text-[#A1A1AA] cursor-pointer"
+                  >
+                    Không
+                  </button>
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  data-testid="reset-all-btn"
+                  disabled={batchBusy}
+                  onClick={() => setConfirmResetAll(true)}
+                  className="ml-auto text-[#A1A1AA] underline cursor-pointer disabled:opacity-45"
+                >
+                  Hủy tất cả
+                </button>
+              ))}
+          </div>
+        )}
+
+        {activeTools.includes(tool as ToolKey) && (
+          <div className="px-3 pt-2">
+            <button
+              type="button"
+              data-testid="reset-current-tool-btn"
+              disabled={batchBusy}
+              onClick={() => resetTools([tool as ToolKey])}
+              className="w-full py-1.5 rounded-lg border border-white/[0.14] bg-transparent hover:border-red-500/60 text-[11px] text-[#A1A1AA] cursor-pointer disabled:opacity-45"
+            >
+              Hủy / Đặt lại {toolName(tool as ToolKey)}
+            </button>
+          </div>
+        )}
+
+        {resetToast && (
+          <div
+            role="status"
+            className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 flex items-center gap-3 px-4 py-2.5 rounded-xl shadow-xl text-xs"
+            style={{ background: '#18181B', color: '#FAFAFA', border: '1px solid #3F3F46' }}
+          >
+            <span>{resetToast.message}</span>
+            <button
+              type="button"
+              data-testid="reset-undo-btn"
+              onClick={undoReset}
+              className="font-semibold underline cursor-pointer"
+              style={{ color: '#FBBF24' }}
+            >
+              Hoàn tác
+            </button>
+          </div>
+        )}
 
         {/* Live batch progress bar */}
         {batchProgress && (
