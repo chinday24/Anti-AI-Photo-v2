@@ -530,7 +530,7 @@ export function smoothWrinkleRegion(
   // Fabric under the brush: first a loose match to its median colour, then to its local lighting
   const med = core.map(median);
   const flat = med.map((v) => new Float32Array(size).fill(v)) as Planes;
-  const tol = tolerances(tolerance);
+  const tol = tolerances(tolerance * 1.4);
   const match = (ref: Planes, k: number) => {
     const out = new Float32Array(size);
     for (let i = 0; i < size; i++) {
@@ -543,15 +543,18 @@ export function smoothWrinkleRegion(
     }
     return out;
   };
-  const rad = Math.max(2, r * scale * 0.45);
+  const rad = Math.max(2, r * scale * 0.95); // wide enough to even out broad folds too
   const lighting = weightedBlur(px, match(flat, 1.5), w, h, rad, 2, flat);
   const soft = insideFeather(match(lighting, 1), w, h);
   const first = weightedBlur(px, soft, w, h, rad, 2, lighting);
-  const smooth = weightedBlur(px, withoutCreases(px, first, soft), w, h, rad, 2, first);
+  const pass = weightedBlur(px, withoutCreases(px, first, soft), w, h, rad, 2, first);
+  // Second rejection pass: deep creases no longer drag the estimate towards their own shade
+  const smooth = weightedBlur(px, withoutCreases(px, pass, soft), w, h, rad, 2, pass);
   const base = weightedBlur(px, soft, w, h, 1, 2, px);
   for (let i = 0; i < size; i++) soft[i] *= spatial[i];
   const s = 1 - Math.pow(1 - clamp(strength, 0.1, 1), 1.6);
-  compositeField(rgba, width, height, { w, h, mask: soft, base, smooth }, s, tolerance);
+  // The user painted here on purpose, so accept deeper creases than the automatic pass does
+  compositeField(rgba, width, height, { w, h, mask: soft, base, smooth }, s, tolerance * 1.4);
 }
 
 /**
