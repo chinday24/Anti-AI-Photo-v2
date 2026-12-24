@@ -862,7 +862,7 @@ async function runConcurrentBatchUpload(options: {
         }
 
         const render = () =>
-          exportPhotoBlob(photo, watermark, protection, { skipWatermark }).catch(async (err) => {
+          exportPhotoBlob(photo, watermark, protection, { skipWatermark, fastFaces: true }).catch(async (err) => {
             throw await diagnoseRenderError(photo.src, err);
           });
         const { blob, ext } = await render().catch((err) => {

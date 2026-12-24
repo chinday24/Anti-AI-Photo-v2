@@ -24,6 +24,12 @@ interface NativeFaceDetectorLike {
 export interface DetectFacesOptions {
   /** Also run 2x2 overlapping tile scan to catch small/distant faces in group shots */
   boostGroup?: boolean;
+  /**
+   * Batch export speed mode (the v2.0 behaviour): full frame first, tiles only for
+   * groups or when nothing was found, no 3x3 / rotated passes and no Face Mesh check.
+   * A precise result already cached (e.g. from the preview) is still reused.
+   */
+  fast?: boolean;
 }
 
 let detectorInstance: FaceDetector | null = null;
@@ -496,8 +502,19 @@ export async function detectFacesFromDrawable(
     if (groupHit) return groupHit;
   }
 
+  const fast = Boolean(options?.fast);
+  // Quick results live under their own key so the preview still gets the precise scan
+  const storeKey = fast ? `${cacheKey}#fast` : cacheKey;
+  if (fast) {
+    const fastHit =
+      getCachedDetectedFaces(storeKey) ??
+      (!boostGroup ? getCachedDetectedFaces(`${srcKey}#grp#fast`) : null);
+    if (fastHit) return fastHit;
+  }
+
   return runSerialized(async () => {
-    const rechecked = getCachedDetectedFaces(cacheKey);
+    const rechecked =
+      getCachedDetectedFaces(cacheKey) ?? (fast ? getCachedDetectedFaces(storeKey) : null);
     if (rechecked) return rechecked;
 
     const collected: DetectedFaceZone[] = [];
@@ -514,8 +531,14 @@ export async function detectFacesFromDrawable(
       // Pass 2a: overlapping zoomed tiles find small / distant faces, even when a big
       // face was already found. The finer 3x3 grid runs for groups or when nothing was found.
       const grids: number[] = [];
-      if (maxDim >= 480) grids.push(2);
-      if (maxDim >= 960 && (boostGroup || collected.length === 0)) grids.push(3);
+      if (fast) {
+        // v2.0 behaviour: tiles only for groups or when the full frame found nobody
+        if (maxDim >= 480 && (boostGroup || collected.length === 0)) grids.push(2);
+      } else {
+        if (maxDim >= 480) grids.push(2);
+        if (maxDim >= 960 && (boostGroup || collected.length === 0)) grids.push(3);
+      }
+      const tileMinScore = fast ? MIN_CONFIDENCE : EXTRA_PASS_CONFIDENCE;
       for (const n of grids) {
         const tw = Math.round((srcW / n) * 1.3);
         const th = Math.round((srcH / n) * 1.3);
@@ -526,7 +549,7 @@ export async function detectFacesFromDrawable(
             collected.push(
               ...detectOnRegion(
                 mp, source, ox, oy, tw, th, srcW, srcH,
-                TILE_DETECT_EDGE, undefined, EXTRA_PASS_CONFIDENCE
+                TILE_DETECT_EDGE, undefined, tileMinScore
               )
             );
           }
@@ -573,7 +596,7 @@ export async function detectFacesFromDrawable(
         );
       }
       // Pass 4: lying babies / sideways or upside-down heads (only if still nothing)
-      if (collected.length === 0) {
+      if (collected.length === 0 && !fast) {
         for (const turn of [90, 270, 180] as const) {
           collected.push(...detectRotated(mp, source, srcW, srcH, turn));
           if (collected.length > 0) break;
@@ -611,14 +634,11 @@ export async function detectFacesFromDrawable(
       }
     }
 
-    const checked = await verifyWithFaceMesh(
-      source,
-      srcW,
-      srcH,
-      mergeOverlappingFaces(collected)
-    );
+    const checked = fast
+      ? mergeOverlappingFaces(collected)
+      : await verifyWithFaceMesh(source, srcW, srcH, mergeOverlappingFaces(collected));
     const merged = rankFacesByProminence(mergeOverlappingFaces(checked));
-    cacheSet(cacheKey, merged);
+    cacheSet(storeKey, merged);
     return merged;
   });
 }

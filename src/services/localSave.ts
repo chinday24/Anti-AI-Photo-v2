@@ -565,6 +565,7 @@ export async function exportPhotosLocally(options: {
       const { blob, ext } = await exportPhotoBlob(photo, watermark, protection, {
         overrideFormat,
         skipWatermark,
+        fastFaces: true,
       }).catch(async (err) => {
         throw await diagnoseRenderError(photo.src, err);
       });
@@ -843,6 +844,7 @@ export async function exportPhotosToZip(options: {
             return await exportPhotoBlob(photo, watermark, protection, {
               overrideFormat,
               skipWatermark,
+              fastFaces: true,
             });
           } catch (err) {
             throw await diagnoseRenderError(photo.src, err);

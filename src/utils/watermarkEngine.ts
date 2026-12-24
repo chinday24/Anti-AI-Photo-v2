@@ -15,7 +15,7 @@ import { attachLipMasks } from '../services/faceMeshLips';
 import { getPersonMask } from '../services/personSegmenter';
 import { editHasAiStrokes, ensureAiPatch } from '../services/lamaInpainter';
 import { renderEditedToCanvas } from './photoEditEngine';
-import { hasActivePhotoEdit } from './photoEditLogic';
+import { getEditedOutputDimensions, hasActivePhotoEdit } from './photoEditLogic';
 
 export const WATERMARK_FONT_OPTIONS: Array<{
   id: WatermarkFontFamily;
@@ -386,6 +386,36 @@ export interface RenderOptions {
   skipWatermark?: boolean; // used for Before side of comparison slider
   detectedFaces?: DetectedFaceZone[]; // optional pre-detected raw face zones
   photoEdit?: PhotoEditConfig; // non-destructive crop/color/retouch recipe
+  /** Batch export: single-pass face detection (no extra tiles / rotations / Face Mesh). */
+  fastFaces?: boolean;
+}
+
+/**
+ * Long edge the edited photo needs so the final resize loses nothing. Retouching
+ * at this size instead of the full camera resolution is many times faster.
+ * Returns undefined when the full resolution is needed.
+ */
+function editWorkingMaxEdge(
+  srcW: number,
+  srcH: number,
+  edit: PhotoEditConfig,
+  protection: ProtectionConfig
+): { maxEdge: number; final: boolean } | undefined {
+  if (protection.resizeEnabled === false) return undefined;
+  const edited = getEditedOutputDimensions(srcW, srcH, edit);
+  const longest = Math.max(edited.width, edited.height);
+  if (protection.resizeMode === 'exact') {
+    const w = Math.max(16, Math.round(protection.resizeWidth || edited.width));
+    const h = Math.max(16, Math.round(protection.resizeHeight || edited.height));
+    // Cover-crop scale; keep the source a little larger so the last resample stays sharp
+    const scale = Math.max(w / edited.width, h / edited.height);
+    if (scale >= 1) return undefined;
+    return { maxEdge: Math.ceil(longest * scale) + 2, final: false };
+  }
+  const pct = Math.max(1, Math.min(200, protection.resizePercent || 100));
+  const scale = protection.resizeAllowUpscale ? pct / 100 : Math.min(1, pct / 100);
+  if (scale >= 1) return undefined;
+  return { maxEdge: Math.max(1, Math.round(longest * scale)), final: true };
 }
 
 export async function renderProtectedCanvas(
@@ -408,15 +438,22 @@ export async function renderProtectedCanvas(
     let baseSource: CanvasImageSource = rawDrawable.source;
     let baseW = rawDrawable.width;
     let baseH = rawDrawable.height;
+    // Edited photo already rendered at its final export size: skip the second resize
+    let editAtFinalSize = false;
 
     if (hasEdit && options.photoEdit) {
+      const editWork =
+        options.targetMaxEdge === undefined
+          ? editWorkingMaxEdge(rawDrawable.width, rawDrawable.height, options.photoEdit, options.protection)
+          : undefined;
       let editFaceZones: DetectedFaceZone[] | undefined = options.detectedFaces;
       if ((options.photoEdit.autoBackdropSmooth || options.photoEdit.autoLipEnabled) && !editFaceZones) {
         editFaceZones = await detectFacesFromDrawable(
           photoSrc,
           rawDrawable.source,
           rawDrawable.width,
-          rawDrawable.height
+          rawDrawable.height,
+          { fast: options.fastFaces }
         ).catch(() => undefined);
       }
       // Face Mesh lip mask (cached; silently skipped if the model is unavailable)
@@ -454,7 +491,7 @@ export async function renderProtectedCanvas(
         rawDrawable.height,
         options.photoEdit,
         {
-          maxEdge: options.targetMaxEdge,
+          maxEdge: options.targetMaxEdge ?? editWork?.maxEdge,
           faceZones: editFaceZones,
           targetCanvas: editedCanvas,
           personMask,
@@ -464,6 +501,7 @@ export async function renderProtectedCanvas(
       baseSource = editedCanvas;
       baseW = editedCanvas.width;
       baseH = editedCanvas.height;
+      editAtFinalSize = Boolean(editWork?.final);
     }
 
     const drawable = { source: baseSource, width: baseW, height: baseH };
@@ -475,12 +513,14 @@ export async function renderProtectedCanvas(
         ? await loadImage(options.watermark.logoDataUrl).catch(() => null)
         : null;
 
-    const { width: imgW, height: imgH, crop } = computeResizeDimensions(
-      drawable.width,
-      drawable.height,
-      options.protection,
-      options.targetMaxEdge
-    );
+    const { width: imgW, height: imgH, crop } = editAtFinalSize
+      ? { width: drawable.width, height: drawable.height, crop: false }
+      : computeResizeDimensions(
+          drawable.width,
+          drawable.height,
+          options.protection,
+          options.targetMaxEdge
+        );
 
     const borderPad = options.protection.addProofBorder
       ? Math.max(18, Math.round(Math.min(imgW, imgH) * 0.032))
@@ -580,7 +620,7 @@ export async function renderProtectedCanvas(
           drawable.source,
           drawable.width,
           drawable.height,
-          { boostGroup: (options.watermark.avoidFaceMaxPeople ?? 2) > 2 }
+          { boostGroup: (options.watermark.avoidFaceMaxPeople ?? 2) > 2, fast: options.fastFaces }
         ));
       const mapped: DetectedFaceZone[] = cropRect
         ? rawFaces
@@ -1281,7 +1321,7 @@ export async function exportPhotoBlob(
   photo: PhotoItem,
   watermark: WatermarkConfig,
   protection: ProtectionConfig,
-  options?: { overrideFormat?: ExportFormat; skipWatermark?: boolean }
+  options?: { overrideFormat?: ExportFormat; skipWatermark?: boolean; fastFaces?: boolean }
 ): Promise<{ blob: Blob; width: number; height: number; ext: string }> {
   const canvas = acquireExportCanvas();
   try {
@@ -1291,6 +1331,7 @@ export async function exportPhotoBlob(
       photoCode: getOriginalPhotoCode(photo.name, photo.code),
       photoEdit: photo.edit,
       skipWatermark: options?.skipWatermark,
+      fastFaces: options?.fastFaces,
     });
 
     const format: ExportFormat = options?.overrideFormat ?? protection.format;
