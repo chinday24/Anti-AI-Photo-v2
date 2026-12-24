@@ -32,7 +32,8 @@ import {
   smoothWrinkleRegion,
 } from './retouchCore';
 
-import { getPersonMask } from '../services/personSegmenter';
+import { getHairMask, getPersonMask } from '../services/personSegmenter';
+import { touchesHair } from './hairGuard';
 import { smoothClothesRgba } from './clothesSmooth';
 
 const AUTO_TRIM_MAX_DIM = 512;
@@ -270,13 +271,20 @@ export async function autoDetectPhotoSpots(
     addSpots(scanRegion(0, 0, dw, dh, options).filter((s) => s.kind === 'backdrop'));
   }
 
+  // Never heal on or right beside hair: it drags strands into a visible streak
+  const hairCanvas = aiMask ? getHairMask(aiMask) : null;
+  const hair = hairCanvas ? orientPersonMask(hairCanvas, edit, crop, dw, dh) : undefined;
+  const safeSpots = spots.filter(
+    (s) => !touchesHair(full, dw, dh, s.x * dw, s.y * dh, s.radius * maxDim, hair)
+  );
+
   canvas.width = 0;
   canvas.height = 0;
   part.width = 0;
   part.height = 0;
 
   const stamp = Date.now();
-  return spots.map((s, idx) => ({
+  return safeSpots.map((s, idx) => ({
     id: `auto_spot_${stamp}_${idx}`,
     tool: 'spot_heal',
     points: [{ x: s.x, y: s.y }],

@@ -286,6 +286,77 @@ export function PhotoEditorView({
   const [canvasRect, setCanvasRect] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
   const [cursorPos, setCursorPos] = useState<{ x: number; y: number } | null>(null);
 
+  // Preview zoom & pan (view only, never changes the photo)
+  const zoomWrapRef = useRef<HTMLDivElement | null>(null);
+  const panDragRef = useRef<{ x: number; y: number } | null>(null);
+  const [view, setView] = useState({ zoom: 1, x: 0, y: 0 });
+  const zoom = view.zoom;
+  const previewEdge = zoom > 1.5 ? PREVIEW_MAX_EDGE * 2 : PREVIEW_MAX_EDGE;
+
+  const clampView = useCallback((zoomValue: number, x: number, y: number) => {
+    const z = Math.max(1, Math.min(8, zoomValue));
+    const el = zoomWrapRef.current;
+    const limX = el ? (el.offsetWidth * (z - 1)) / 2 : 0;
+    const limY = el ? (el.offsetHeight * (z - 1)) / 2 : 0;
+    return {
+      zoom: z,
+      x: Math.max(-limX, Math.min(limX, x)),
+      y: Math.max(-limY, Math.min(limY, y)),
+    };
+  }, []);
+
+  /** Zoom by `factor`, keeping the point (px, py) from the stage centre in place. */
+  const zoomBy = useCallback(
+    (factor: number, px = 0, py = 0) => {
+      setView((v) => {
+        const z = Math.max(1, Math.min(8, v.zoom * factor));
+        const k = z / v.zoom;
+        return clampView(z, px - (px - v.x) * k, py - (py - v.y) * k);
+      });
+    },
+    [clampView]
+  );
+
+  useEffect(() => {
+    setView({ zoom: 1, x: 0, y: 0 });
+  }, [photo?.id]);
+
+  useEffect(() => {
+    const el = stageWrapRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const rect = el.getBoundingClientRect();
+      zoomBy(
+        e.deltaY < 0 ? 1.2 : 1 / 1.2,
+        e.clientX - rect.left - rect.width / 2,
+        e.clientY - rect.top - rect.height / 2
+      );
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [photo?.id, zoomBy]);
+
+  // Drag to move the zoomed photo: right / middle button anywhere, or left button
+  // on the empty area and in tools that do not paint on the photo.
+  const handleStagePointerDown = (e: React.PointerEvent) => {
+    if (zoom <= 1) return;
+    const target = e.target as HTMLElement;
+    if (target.closest('button')) return;
+    const paints = tool === 'heal' || tool === 'wrinkle' || tool === 'lip' || tool === 'crop';
+    if (e.button === 0 && paints && zoomWrapRef.current?.contains(target)) return;
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    panDragRef.current = { x: e.clientX - view.x, y: e.clientY - view.y };
+  };
+  const handleStagePointerMove = (e: React.PointerEvent) => {
+    const start = panDragRef.current;
+    if (start) setView((v) => clampView(v.zoom, e.clientX - start.x, e.clientY - start.y));
+  };
+  const handleStagePointerUp = () => {
+    panDragRef.current = null;
+  };
+
   // Live stroke / crop drag refs
   const activeStrokeRef = useRef<RetouchStroke | null>(null);
   const [draftStrokeTick, setDraftStrokeTick] = useState(0);
@@ -486,13 +557,13 @@ export function PhotoEditorView({
         };
 
     const rendered = renderEditedToCanvas(img, srcW, srcH, editToRender, {
-      maxEdge: PREVIEW_MAX_EDGE,
+      maxEdge: previewEdge,
       faceZones: loaded.faces,
       targetCanvas: canvas,
       personMask: loaded.personMask,
     });
     setCanvasRect({ w: rendered.width, h: rendered.height });
-  }, [photo, imgVersion, currentEdit, tool, showOriginal, draftStrokeTick]);
+  }, [photo, imgVersion, currentEdit, tool, showOriginal, draftStrokeTick, previewEdge]);
 
   // Crop interactions
   const handleCropPointerDown = (handle: DragHandle, e: React.PointerEvent) => {
@@ -570,7 +641,7 @@ export function PhotoEditorView({
   const isBrushTool = tool === 'heal' || tool === 'wrinkle' || tool === 'lip';
 
   const handleCanvasPointerDown = (e: React.PointerEvent) => {
-    if (!photo || !isBrushTool || showOriginal) return;
+    if (!photo || !isBrushTool || showOriginal || e.button !== 0) return;
     const pt = getNormalizedPoint(e);
     if (!pt) return;
     e.preventDefault();
@@ -1122,10 +1193,45 @@ export function PhotoEditorView({
         {/* Canvas Preview Area */}
         <div
           ref={stageWrapRef}
-          className="flex-1 min-h-0 flex items-center justify-center p-4 overflow-hidden bg-[#09090B] select-none"
+          className="relative flex-1 min-h-0 flex items-center justify-center p-4 overflow-hidden bg-[#09090B] select-none"
+          onPointerDown={handleStagePointerDown}
+          onPointerMove={handleStagePointerMove}
+          onPointerUp={handleStagePointerUp}
+          onPointerCancel={handleStagePointerUp}
+          onContextMenu={(e) => e.preventDefault()}
         >
+          <div className="absolute right-3 bottom-3 z-20 flex items-center gap-1 p-1 rounded-lg bg-[#19191D] border border-white/[0.12] shadow-lg">
+            <button
+              type="button"
+              onClick={() => zoomBy(1 / 1.4)}
+              disabled={zoom <= 1}
+              title="Thu nhỏ (lăn chuột)"
+              className="w-7 h-7 rounded text-base text-[#F4F3EF] hover:bg-white/[0.08] disabled:opacity-35 cursor-pointer"
+            >
+              −
+            </button>
+            <button
+              type="button"
+              onClick={() => setView({ zoom: 1, x: 0, y: 0 })}
+              title="Vừa khung"
+              className="min-w-[48px] h-7 rounded text-[11px] font-mono text-[#F4F3EF] hover:bg-white/[0.08] cursor-pointer"
+            >
+              {Math.round(zoom * 100)}%
+            </button>
+            <button
+              type="button"
+              onClick={() => zoomBy(1.4)}
+              disabled={zoom >= 8}
+              title="Phóng to (lăn chuột)"
+              className="w-7 h-7 rounded text-base text-[#F4F3EF] hover:bg-white/[0.08] disabled:opacity-35 cursor-pointer"
+            >
+              +
+            </button>
+          </div>
           <div
+            ref={zoomWrapRef}
             className="relative max-w-full max-h-full flex items-center justify-center"
+            style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${zoom})` }}
             onPointerLeave={() => setCursorPos(null)}
           >
             <canvas
@@ -1152,10 +1258,11 @@ export function PhotoEditorView({
               <div
                 className="pointer-events-none absolute rounded-full border-2 shadow-[0_0_0_1px_rgba(0,0,0,0.65)]"
                 style={{
-                  left: cursorPos.x - cursorRadiusPx,
-                  top: cursorPos.y - cursorRadiusPx,
-                  width: cursorRadiusPx * 2,
-                  height: cursorRadiusPx * 2,
+                  left: (cursorPos.x - cursorRadiusPx) / zoom,
+                  top: (cursorPos.y - cursorRadiusPx) / zoom,
+                  width: (cursorRadiusPx * 2) / zoom,
+                  height: (cursorRadiusPx * 2) / zoom,
+                  borderWidth: 2 / zoom,
                   borderColor: tool === 'lip' ? lipColor : '#E5A93B',
                   backgroundColor:
                     tool === 'lip'
