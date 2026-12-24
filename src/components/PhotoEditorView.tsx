@@ -102,6 +102,16 @@ interface PhotoEditorViewProps {
   onSelectAllExport: (selected: boolean) => void;
   onUpdateEdit: (photoId: string, edit: PhotoEditConfig | undefined) => void;
   onBatchApplyColor: (color: ColorAdjustments, targetIds: string[]) => void;
+  /**
+   * Copy some edit settings (as they are on the current photo) to other photos.
+   * With `strokeTools`, the targets' brush strokes of those tools are replaced by `patch.strokes`.
+   */
+  onBatchApplyEditPatch: (
+    patch: Partial<PhotoEditConfig>,
+    targetIds: string[],
+    message: string,
+    strokeTools?: RetouchBrushTool[]
+  ) => void;
   onBatchAutoTrim: (
     tolerance: number,
     marginPct: number,
@@ -168,6 +178,37 @@ const TOOLS: Array<{
   { id: 'heal', label: 'Xoá vết & mụn', short: 'Xoá vết', hint: 'H', key: 'h', icon: Bandage },
 ];
 
+/** "Apply these settings to the N selected photos" button, the same in every tab. */
+function ApplyToSelectedButton({
+  count,
+  label,
+  disabled,
+  onClick,
+  testId,
+}: {
+  count: number;
+  label: string;
+  disabled?: boolean;
+  onClick: () => void;
+  testId?: string;
+}) {
+  return (
+    <button
+      type="button"
+      data-testid={testId}
+      disabled={disabled || count === 0}
+      onClick={onClick}
+      title={count === 0 ? 'Chọn ảnh ở dải dưới trước' : undefined}
+      className="w-full inline-flex items-center justify-center gap-1.5 py-2.5 rounded-lg bg-[#E5A93B]/15 hover:bg-[#E5A93B]/25 border border-[#E5A93B]/40 text-xs font-semibold text-[#F6D58E] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+    >
+      <CopyCheck className="w-3.5 h-3.5" />
+      <span>
+        {label} cho {count} ảnh đã chọn
+      </span>
+    </button>
+  );
+}
+
 type DragHandle =
   | 'move'
   | 'nw'
@@ -190,6 +231,7 @@ export function PhotoEditorView({
   onSelectAllExport,
   onUpdateEdit,
   onBatchApplyColor,
+  onBatchApplyEditPatch,
   onBatchAutoTrim,
   onBatchAutoColor,
   onBatchAutoEnhanceAll,
@@ -407,6 +449,9 @@ export function PhotoEditorView({
     [allPhotos]
   );
   const selectedCount = selectedIds.length;
+  /** Selected photos other than the one being edited (targets of "apply to selected"). */
+  const otherSelectedCount =
+    photo && selectedIds.includes(photo.id) ? selectedCount - 1 : selectedCount;
   const allSelected = allPhotos.length > 0 && selectedCount === allPhotos.length;
   const batchBusy = batchProgress !== null;
 
@@ -1074,6 +1119,33 @@ export function PhotoEditorView({
     await onBatchAutoClothes(currentEdit.autoClothesStrength ?? 0.6, selectedIds);
   };
 
+  /** Copy the current photo's settings (and optionally brush strokes) to every selected photo. */
+  const applyToSelected = (
+    patch: Partial<PhotoEditConfig>,
+    message: string,
+    strokeTools?: RetouchBrushTool[]
+  ) => {
+    const targets = photo ? selectedIds.filter((id) => id !== photo.id) : selectedIds;
+    if (targets.length === 0) {
+      onNotify('Hãy chọn thêm ảnh ở dải dưới (ngoài ảnh đang sửa) để áp dụng.', 'warn');
+      return;
+    }
+    if (strokeTools) {
+      const toolSet = new Set(strokeTools);
+      patch = {
+        ...patch,
+        strokes: currentEdit.strokes.filter(
+          (s) => toolSet.has(s.tool) && !s.id.startsWith('auto_spot_')
+        ),
+      };
+    }
+    onBatchApplyEditPatch(patch, targets, message, strokeTools);
+  };
+
+  const countManualStrokes = (tools: RetouchBrushTool[]) =>
+    currentEdit.strokes.filter((s) => tools.includes(s.tool) && !s.id.startsWith('auto_spot_'))
+      .length;
+
   const runBatchAutoLip = async () => {
     if (selectedIds.length === 0) {
       onNotify('Hãy chọn ít nhất 1 ảnh ở dải dưới để Auto tô môi hàng loạt.', 'warn');
@@ -1690,6 +1762,23 @@ export function PhotoEditorView({
                   </button>
                 </div>
               </div>
+
+              <ApplyToSelectedButton
+                testId="apply-crop-selected-btn"
+                count={otherSelectedCount}
+                disabled={batchBusy}
+                label="Áp khung cắt + xoay/lật"
+                onClick={() =>
+                  applyToSelected(
+                    {
+                      crop: { ...currentEdit.crop },
+                      rotation: currentEdit.rotation,
+                      flipX: currentEdit.flipX,
+                    },
+                    'Đã áp khung cắt + xoay/lật'
+                  )
+                }
+              />
             </>
           )}
 
@@ -1823,16 +1912,18 @@ export function PhotoEditorView({
               </div>
 
               <div className="space-y-1.5 pt-1">
-                {selectedCount > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => onBatchApplyColor({ ...currentEdit.color }, selectedIds)}
-                    className="w-full inline-flex items-center justify-center gap-1.5 py-2.5 rounded-lg bg-[#E5A93B]/15 hover:bg-[#E5A93B]/25 border border-[#E5A93B]/40 text-xs font-semibold text-[#F6D58E] cursor-pointer"
-                  >
-                    <CopyCheck className="w-3.5 h-3.5" />
-                    <span>Áp màu này cho {selectedCount} ảnh đã chọn</span>
-                  </button>
-                )}
+                <ApplyToSelectedButton
+                  testId="apply-color-selected-btn"
+                  count={otherSelectedCount}
+                  disabled={batchBusy}
+                  label="Áp màu này"
+                  onClick={() =>
+                    onBatchApplyColor(
+                      { ...currentEdit.color },
+                      photo ? selectedIds.filter((id) => id !== photo.id) : selectedIds
+                    )
+                  }
+                />
                 <button
                   type="button"
                   onClick={() =>
@@ -2015,6 +2106,49 @@ export function PhotoEditorView({
                   </button>
                 )}
               </div>
+
+              <div className="space-y-1.5 pt-1 border-t border-white/[0.07]">
+                <ApplyToSelectedButton
+                  testId="apply-backdrop-selected-btn"
+                  count={otherSelectedCount}
+                  disabled={batchBusy}
+                  label="Áp thiết lập xoá phông"
+                  onClick={() =>
+                    applyToSelected(
+                      {
+                        autoBackdropSmooth: currentEdit.autoBackdropSmooth,
+                        autoBackdropStrength: currentEdit.autoBackdropStrength,
+                        autoBackdropTolerance: currentEdit.autoBackdropTolerance,
+                      },
+                      'Đã áp thiết lập xoá phông'
+                    )
+                  }
+                />
+                {countManualStrokes(['wrinkle_smooth', 'ai_erase']) > 0 && (
+                  <>
+                    <ApplyToSelectedButton
+                      testId="apply-backdrop-strokes-selected-btn"
+                      count={otherSelectedCount}
+                      disabled={batchBusy}
+                      label={`Áp thiết lập + ${countManualStrokes(['wrinkle_smooth', 'ai_erase'])} nét cọ`}
+                      onClick={() =>
+                        applyToSelected(
+                          {
+                            autoBackdropSmooth: currentEdit.autoBackdropSmooth,
+                            autoBackdropStrength: currentEdit.autoBackdropStrength,
+                            autoBackdropTolerance: currentEdit.autoBackdropTolerance,
+                          },
+                          'Đã áp thiết lập + nét cọ xoá phông',
+                          ['wrinkle_smooth', 'ai_erase']
+                        )
+                      }
+                    />
+                    <p className="text-[10px] text-[#71717A] leading-snug">
+                      Nét cọ được chép theo vị trí tương đối, hợp với loạt ảnh cùng góc chụp. Nét cọ phông cũ của các ảnh kia sẽ bị thay.
+                    </p>
+                  </>
+                )}
+              </div>
             </>
           )}
 
@@ -2134,6 +2268,26 @@ export function PhotoEditorView({
                     <span>Xoá {activeStrokeCounts.lip} nét tô môi tay</span>
                   </button>
                 )}
+              </div>
+
+              <div className="space-y-1.5 pt-1 border-t border-white/[0.07]">
+                <ApplyToSelectedButton
+                  testId="apply-lip-selected-btn"
+                  count={otherSelectedCount}
+                  disabled={batchBusy}
+                  label="Áp thiết lập tô môi"
+                  onClick={() =>
+                    applyToSelected(
+                      {
+                        autoLipEnabled: Boolean(currentEdit.autoLipEnabled),
+                        autoLipColor: currentEdit.autoLipColor ?? lipColor,
+                        autoLipOpacity: currentEdit.autoLipOpacity ?? lipOpacity,
+                        autoLipGloss: currentEdit.autoLipGloss ?? lipGloss,
+                      },
+                      'Đã áp thiết lập tô môi'
+                    )
+                  }
+                />
               </div>
             </>
           )}
@@ -2275,6 +2429,27 @@ export function PhotoEditorView({
                     <span>Xoá tất cả {activeStrokeCounts.heal} điểm đã vá</span>
                   </button>
                 )}
+              </div>
+
+              <div className="space-y-1.5 pt-1 border-t border-white/[0.07]">
+                <ApplyToSelectedButton
+                  testId="apply-clothes-selected-btn"
+                  count={otherSelectedCount}
+                  disabled={batchBusy}
+                  label="Áp thiết lập xoá nhăn áo"
+                  onClick={() =>
+                    applyToSelected(
+                      {
+                        autoClothesSmooth: Boolean(currentEdit.autoClothesSmooth),
+                        autoClothesStrength: currentEdit.autoClothesStrength ?? 0.6,
+                      },
+                      'Đã áp thiết lập xoá nhăn áo'
+                    )
+                  }
+                />
+                <p className="text-[10px] text-[#71717A] leading-snug">
+                  Mụn &amp; vết ở mỗi ảnh một khác, hãy dùng nút “Auto vết” ở trên để quét riêng từng ảnh.
+                </p>
               </div>
             </div>
           )}

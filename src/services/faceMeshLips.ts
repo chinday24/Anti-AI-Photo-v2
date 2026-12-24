@@ -76,6 +76,8 @@ function meshCrop(
     (ix0 - left) * k, (iy0 - top) * k, (ix1 - ix0) * k, (iy1 - iy0) * k
   );
   const points = landmarker.detect(input).faceLandmarks?.[0];
+  input.width = 0;
+  input.height = 0;
   if (!points) return null;
   return { points, left, top, side };
 }
@@ -121,7 +123,16 @@ const FACE_OVAL = [
 ];
 const FEATURE_MAX_EDGE = 2048;
 const MAX_FEATURE_FACES = 12;
+const FEATURE_CACHE_MAX = 6;
 const featureCache = new Map<string, HTMLCanvasElement | null>();
+
+/** Forget cached Face Mesh results of a photo that was removed. */
+export function releaseFaceMeshCache(srcKey: string): void {
+  const prefix = `${srcKey}|`;
+  for (const map of [featureCache, maskCache] as Array<Map<string, unknown>>) {
+    for (const key of [...map.keys()]) if (key.startsWith(prefix)) map.delete(key);
+  }
+}
 
 function convexHull(pts: { x: number; y: number }[]) {
   const p = [...pts].sort((a, b) => a.x - b.x || a.y - b.y);
@@ -196,7 +207,12 @@ export async function getFaceFeatureMask(
     }
   }
   const result = drawn > 0 ? canvas : null;
-  if (featureCache.size >= 40) featureCache.delete(featureCache.keys().next().value!);
+  if (!result) {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+  // Each mask is up to 2048px (~11 MB); keep a few for re-running auto spots on recent photos
+  if (featureCache.size >= FEATURE_CACHE_MAX) featureCache.delete(featureCache.keys().next().value!);
   featureCache.set(key, result);
   return result;
 }
@@ -212,7 +228,7 @@ function meshOneFace(
   if (!hit) return null;
   const { points, left, top, side } = hit;
 
-  const [, maskCtx] = newCanvas(MASK_SIZE);
+  const [maskCanvas, maskCtx] = newCanvas(MASK_SIZE);
   maskCtx.beginPath();
   for (const ring of [OUTER_LIP, INNER_LIP]) {
     ring.forEach((index, i) => {
@@ -230,6 +246,8 @@ function meshOneFace(
   const rgba = maskCtx.getImageData(0, 0, MASK_SIZE, MASK_SIZE).data;
   const data = new Uint8Array(MASK_SIZE * MASK_SIZE);
   for (let p = 0; p < data.length; p++) data[p] = rgba[p * 4 + 3];
+  maskCanvas.width = 0;
+  maskCanvas.height = 0;
 
   return {
     x0: left / srcW,

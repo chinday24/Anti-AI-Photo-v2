@@ -37,6 +37,14 @@ async function makeThumb(src: string): Promise<string> {
   return URL.createObjectURL(small);
 }
 
+/** Free the cached preview of a photo that was removed. */
+export function releaseThumbnail(src: string): void {
+  const url = cache.get(src);
+  if (!url) return;
+  cache.delete(src);
+  if (url !== src && url.startsWith('blob:')) URL.revokeObjectURL(url);
+}
+
 export const Thumbnail = memo(function Thumbnail({
   src,
   alt,

@@ -822,6 +822,103 @@ export function computeColorAdjustedPixel(
 }
 
 /**
+ * Same result as running computeColorAdjustedPixel() on every pixel, but for a whole
+ * RGBA buffer in place: constants are worked out once and nothing is allocated per
+ * pixel, which makes colour grading several times faster on big exports.
+ */
+export function applyColorAdjustmentsRgba(data: Uint8ClampedArray, adj: ColorAdjustments): void {
+  const doExposure = adj.exposure !== 0;
+  const mul = doExposure ? Math.pow(2, adj.exposure / 65) : 1;
+  const doTemp = adj.temperature !== 0;
+  const t = adj.temperature / 260;
+  const doTint = adj.tint !== 0;
+  const tn = adj.tint / 300;
+  const doHS = adj.highlights !== 0 || adj.shadows !== 0;
+  const shK = adj.shadows / 240;
+  const hiK = adj.highlights / 240;
+  const doWB = adj.whites !== 0 || adj.blacks !== 0;
+  const blackPt = -adj.blacks / 420;
+  const whitePt = 1 - adj.whites / 420;
+  const span = Math.max(0.2, whitePt - blackPt);
+  const doContrast = adj.contrast !== 0;
+  const factor = 1 + adj.contrast / 130;
+  const mixS = Math.min(0.5, Math.abs(adj.contrast) / 120);
+  const contrastUp = adj.contrast > 0;
+  const doSat = adj.vibrance !== 0 || adj.saturation !== 0;
+  const satBase = 1 + adj.saturation / 100;
+  const vibK = adj.vibrance / 130;
+
+  const curve = (v: number) => {
+    const lin = (v - 0.5) * factor + 0.5;
+    if (!contrastUp) return lin;
+    const c = lin < 0 ? 0 : lin > 1 ? 1 : lin;
+    return lin * (1 - mixS) + c * c * (3 - 2 * c) * mixS;
+  };
+  const toByte = (v: number) => {
+    const x = v * 255;
+    if (!Number.isFinite(x)) return 0;
+    return x <= 0 ? 0 : x >= 255 ? 255 : Math.round(x);
+  };
+
+  for (let i = 0; i < data.length; i += 4) {
+    let r = data[i] / 255;
+    let g = data[i + 1] / 255;
+    let b = data[i + 2] / 255;
+
+    if (doExposure) {
+      r *= mul;
+      g *= mul;
+      b *= mul;
+    }
+    if (doTemp) {
+      r += t;
+      b -= t;
+    }
+    if (doTint) {
+      g -= tn;
+      r += tn * 0.45;
+      b += tn * 0.45;
+    }
+    if (doHS) {
+      const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      const cl = lum < 0 ? 0 : lum > 1 ? 1 : lum;
+      const delta = shK * ((1 - cl) * (1 - cl)) + hiK * (cl * cl);
+      r += delta;
+      g += delta;
+      b += delta;
+    }
+    if (doWB) {
+      r = (r - blackPt) / span;
+      g = (g - blackPt) / span;
+      b = (b - blackPt) / span;
+    }
+    if (doContrast) {
+      r = curve(r);
+      g = curve(g);
+      b = curve(b);
+    }
+    if (doSat) {
+      const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      const maxC = r > g ? (r > b ? r : b) : g > b ? g : b;
+      const minC = r < g ? (r < b ? r : b) : g < b ? g : b;
+      const sat = maxC - minC;
+      let vibWeight = Math.max(0, 1 - sat * 1.15);
+      if (r > g && g > b && sat < 0.6 && (g - b) / Math.max(0.001, r - b) > 0.25) {
+        vibWeight *= 0.55;
+      }
+      const safeSat = Math.max(0, satBase + vibK * vibWeight);
+      r = lum + (r - lum) * safeSat;
+      g = lum + (g - lum) * safeSat;
+      b = lum + (b - lum) * safeSat;
+    }
+
+    data[i] = toByte(r);
+    data[i + 1] = toByte(g);
+    data[i + 2] = toByte(b);
+  }
+}
+
+/**
  * Natural Soft-Light / Color-preserving lip tint blend with optional gloss boost.
  * Preserves natural lip creases, highlights, and shadows instead of flat painting.
  */

@@ -13,7 +13,7 @@ import {
   clampCropRect,
   computeAutoColorAdjustments,
   computeAutoLipMaskInRoi,
-  computeColorAdjustedPixel,
+  applyColorAdjustmentsRgba,
   DEFAULT_COLOR_ADJUSTMENTS,
   type DetectedAutoSpot,
   detectAutoSpotsInRgba,
@@ -996,12 +996,7 @@ export function renderEditedToCanvas(
       adj.saturation !== 0;
 
     if (hasPixelAdj) {
-      for (let i = 0; i < data.length; i += 4) {
-        const [r, g, b] = computeColorAdjustedPixel(data[i], data[i + 1], data[i + 2], adj);
-        data[i] = r;
-        data[i + 1] = g;
-        data[i + 2] = b;
-      }
+      applyColorAdjustmentsRgba(data, adj);
     }
 
     if (adj.clarity > 0) {

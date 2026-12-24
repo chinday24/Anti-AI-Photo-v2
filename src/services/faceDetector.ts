@@ -61,6 +61,12 @@ export function getCachedDetectedFaces(srcKey: string): DetectedFaceZone[] | nul
   return hit;
 }
 
+/** Forget the detected faces of a photo that was removed. */
+export function releaseFaceDetection(srcKey: string): void {
+  rawFaceCache.delete(srcKey);
+  rawFaceCache.delete(`${srcKey}#grp`);
+}
+
 export function clearFaceDetectionCache(): void {
   rawFaceCache.clear();
 }

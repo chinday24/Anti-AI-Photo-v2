@@ -37,6 +37,14 @@ function boxMean(src: Float32Array, w: number, h: number, r: number): Float32Arr
   return out;
 }
 
+export interface GuidedLumaGrid {
+  sw: number;
+  sh: number;
+  /** smoothed = lerp(ma) * luma + lerp(mb), bilinear on the sw x sh grid */
+  ma: Float32Array;
+  mb: Float32Array;
+}
+
 /** Returns a function giving the smoothed luminance at full-size pixel (x, y). */
 export function guidedLumaSmoother(
   rgba: Uint8ClampedArray,
@@ -45,6 +53,30 @@ export function guidedLumaSmoother(
   radiusFrac: number,
   eps: number
 ): (x: number, y: number, luma: number) => number {
+  const { sw, sh, ma, mb } = guidedLumaGrid(rgba, w, h, radiusFrac, eps);
+  return (x, y, luma) => {
+    const gx = Math.max(0, Math.min(sw - 1.001, ((x + 0.5) * sw) / w - 0.5));
+    const gy = Math.max(0, Math.min(sh - 1.001, ((y + 0.5) * sh) / h - 0.5));
+    const x0 = gx | 0;
+    const y0 = gy | 0;
+    const tx = gx - x0;
+    const ty = gy - y0;
+    const p = y0 * sw + x0;
+    const lerp = (m: Float32Array) =>
+      (m[p] * (1 - tx) + m[p + 1] * tx) * (1 - ty) +
+      (m[p + sw] * (1 - tx) + m[p + sw + 1] * tx) * ty;
+    return lerp(ma) * luma + lerp(mb);
+  };
+}
+
+/** Raw guided-filter coefficients, for callers that walk every pixel themselves. */
+export function guidedLumaGrid(
+  rgba: Uint8ClampedArray,
+  w: number,
+  h: number,
+  radiusFrac: number,
+  eps: number
+): GuidedLumaGrid {
   const scale = Math.min(1, WORK_EDGE / Math.max(w, h));
   const sw = Math.max(2, Math.round(w * scale));
   const sh = Math.max(2, Math.round(h * scale));
@@ -71,18 +103,5 @@ export function guidedLumaSmoother(
   }
   const ma = boxMean(a, sw, sh, r);
   const mb = boxMean(b, sw, sh, r);
-
-  return (x, y, luma) => {
-    const gx = Math.max(0, Math.min(sw - 1.001, ((x + 0.5) * sw) / w - 0.5));
-    const gy = Math.max(0, Math.min(sh - 1.001, ((y + 0.5) * sh) / h - 0.5));
-    const x0 = gx | 0;
-    const y0 = gy | 0;
-    const tx = gx - x0;
-    const ty = gy - y0;
-    const p = y0 * sw + x0;
-    const lerp = (m: Float32Array) =>
-      (m[p] * (1 - tx) + m[p + 1] * tx) * (1 - ty) +
-      (m[p + sw] * (1 - tx) + m[p + sw + 1] * tx) * ty;
-    return lerp(ma) * luma + lerp(mb);
-  };
+  return { sw, sh, ma, mb };
 }

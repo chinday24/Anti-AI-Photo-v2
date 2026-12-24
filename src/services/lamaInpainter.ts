@@ -17,7 +17,8 @@ import { alphaRadius, featherOf, holeRadius, type PlanStroke, planInpaintWindows
 const MODEL_FILE = 'models/lama_int4_int8_r4.onnx';
 const SIZE = 512;
 const WORK_MAX_EDGE = 3072;
-const CACHE_MAX = 40;
+// Each patch holds several 512px tiles; keep only the photos edited recently
+const CACHE_MAX = 16;
 
 export type AiInpaintState = 'idle' | 'loading' | 'running' | 'ready' | 'unavailable';
 
@@ -245,6 +246,9 @@ async function buildPatch(
       for (const s of win.strokes) done.add(s.id);
     }
 
+    // The work canvas can be ~38 MB; free its backing store now instead of at GC time
+    work.width = 0;
+    work.height = 0;
     const patch: AiInpaintPatch = { geometryKey: key, strokeIds: done, tiles };
     cache.delete(src);
     cache.set(src, patch);
@@ -272,6 +276,11 @@ export function ensureAiPatch(
     console.warn('AI inpainting failed:', err);
     return null;
   });
+}
+
+/** Forget the AI repairs of a photo that was removed. */
+export function releaseAiPatch(src: string): void {
+  cache.delete(src);
 }
 
 export const editHasAiStrokes = (edit: PhotoEditConfig | undefined) =>

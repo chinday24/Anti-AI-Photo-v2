@@ -108,6 +108,7 @@ import type {
   PhotoEditConfig,
   PhotoItem,
   ProtectionConfig,
+  RetouchBrushTool,
   WatermarkConfig,
   WatermarkPreset,
 } from './types/studio';
@@ -153,6 +154,7 @@ import {
   renderProtectedCanvas,
 } from './utils/watermarkEngine';
 import { STORAGE_UI_PREFS_KEY } from './services/settingsPersist';
+import { releasePhotoMemory } from './services/photoMemory';
 
 const STORAGE_PRESETS_KEY = 'anban_custom_presets_v1';
 const STORAGE_ALBUM_KEY = 'anban_album_meta_v1';
@@ -1590,6 +1592,7 @@ export default function App() {
     removePhotoLocalRef(id);
     setPhotos((prev) => {
       const target = prev.find((p) => p.id === id);
+      if (target) releasePhotoMemory(target.src);
       if (target && target.src.startsWith('blob:')) {
         URL.revokeObjectURL(target.src);
       }
@@ -1607,6 +1610,7 @@ export default function App() {
       const toRemove = prev.filter((p) => p.selectedForExport);
       for (const p of toRemove) {
         removePhotoLocalRef(p.id);
+        releasePhotoMemory(p.src);
         if (p.src.startsWith('blob:')) {
           URL.revokeObjectURL(p.src);
         }
@@ -2694,6 +2698,33 @@ export default function App() {
                 })
               );
               notify(`Đã áp dụng màu cho ${targetIds.length} ảnh đã chọn.`, 'success');
+            }}
+            onBatchApplyEditPatch={(patch, targetIds, message, strokeTools) => {
+              const idSet = new Set(targetIds);
+              const { strokes: sourceStrokes, ...fields } = patch;
+              const toolSet = strokeTools ? new Set<RetouchBrushTool>(strokeTools) : null;
+              setPhotos((prev) =>
+                prev.map((p) => {
+                  if (!idSet.has(p.id)) return p;
+                  const base = clonePhotoEdit(p.edit);
+                  const next: PhotoEditConfig = { ...base, ...fields };
+                  if (toolSet) {
+                    // Replace this photo's strokes of the copied tools (auto-detected
+                    // spots are per photo, so they are kept).
+                    const kept = base.strokes.filter(
+                      (s) => !toolSet.has(s.tool) || s.id.startsWith('auto_spot_')
+                    );
+                    const copied = (sourceStrokes ?? []).map((s, i) => ({
+                      ...s,
+                      id: `${s.id}_c${p.id}_${i}`,
+                      points: s.points.map((pt) => ({ ...pt })),
+                    }));
+                    next.strokes = [...kept, ...copied];
+                  }
+                  return { ...p, edit: hasActivePhotoEdit(next) ? next : undefined };
+                })
+              );
+              notify(`${message} cho ${targetIds.length} ảnh đã chọn.`, 'success');
             }}
             onBatchAutoTrim={async (tolerance, marginPct, targetIds, onProgress) => {
               const targets = photos.filter((p) => targetIds.includes(p.id));

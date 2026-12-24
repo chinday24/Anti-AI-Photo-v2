@@ -9,7 +9,8 @@ const WASM_BASE_PATH = '/mediapipe/wasm';
 const MODEL_ASSET_PATH = '/mediapipe/selfie_multiclass_256x256.tflite';
 const INPUT_MAX_EDGE = 512;
 const MASK_MAX_EDGE = 1024;
-const CACHE_MAX = 24;
+// Each entry is two ~1024px canvases (~5.6 MB); enough for flipping back and forth
+const CACHE_MAX = 10;
 const hairMasks = new WeakMap<HTMLCanvasElement, HTMLCanvasElement>();
 
 let segmenterPromise: Promise<ImageSegmenter | null> | null = null;
@@ -64,6 +65,9 @@ function segmentInto(
   input.getContext('2d')!.drawImage(source, sx, sy, sw, sh, 0, 0, input.width, input.height);
 
   const result = segmenter.segment(input);
+  freeCanvas(input);
+  let main: HTMLCanvasElement | null = null;
+  let hair: HTMLCanvasElement | null = null;
   try {
     // Classes: 0 background, 1 hair, 2 body skin, 3 face skin, 4 clothes, 5 accessories
     const masks = result.confidenceMasks;
@@ -77,21 +81,25 @@ function segmentInto(
 
     const w = background.width;
     const h = background.height;
-    const main = newCanvas(w, h);
-    const hair = newCanvas(w, h);
+    main = newCanvas(w, h);
+    hair = newCanvas(w, h);
     const mainCtx = main.getContext('2d')!;
     const hairCtx = hair.getContext('2d')!;
     const image = mainCtx.createImageData(w, h);
     const hairImage = hairCtx.createImageData(w, h);
     let x0 = w, y0 = h, x1 = -1, y1 = -1, count = 0;
-    for (let p = 0; p < bg.length; p++) {
+    const md = image.data;
+    const hd = hairImage.data;
+    for (let p = 0, o = 0; p < bg.length; p++, o += 4) {
+      // Same values as before, written in place (no per-pixel temporary arrays)
       const v = Math.round((1 - bg[p]) * 255);
-      image.data.set(
-        [v, Math.round((clothes?.[p] ?? 0) * 255), Math.round((skin?.[p] ?? 0) * 255), 255],
-        p * 4
-      );
-      const hv = Math.round((hairP?.[p] ?? 0) * 255);
-      hairImage.data.set([hv, Math.round((faceSkin?.[p] ?? 0) * 255), 0, 255], p * 4);
+      md[o] = v;
+      md[o + 1] = clothes ? Math.round(clothes[p] * 255) : 0;
+      md[o + 2] = skin ? Math.round(skin[p] * 255) : 0;
+      md[o + 3] = 255;
+      hd[o] = hairP ? Math.round(hairP[p] * 255) : 0;
+      hd[o + 1] = faceSkin ? Math.round(faceSkin[p] * 255) : 0;
+      hd[o + 3] = 255;
       if (v > 150) {
         const x = p % w;
         const y = (p - x) / w;
@@ -119,7 +127,20 @@ function segmentInto(
     };
   } finally {
     result.close();
+    if (main) freeCanvas(main);
+    if (hair) freeCanvas(hair);
   }
+}
+
+/** Drop a temporary canvas' pixel buffer right away instead of waiting for GC. */
+function freeCanvas(canvas: HTMLCanvasElement): void {
+  canvas.width = 0;
+  canvas.height = 0;
+}
+
+/** Forget the cached mask of a photo that was removed. */
+export function releasePersonMask(srcKey: string): void {
+  cache.delete(srcKey);
 }
 
 /** Red = hair, green = face skin, for a mask returned by getPersonMask(). */
