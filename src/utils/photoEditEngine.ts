@@ -35,7 +35,8 @@ import {
 import { getHairMask, getPersonMask } from '../services/personSegmenter';
 import { touchesHair } from './hairGuard';
 import { flattenBackgroundRgba } from './backdropFlatten';
-import { isOnSkin } from './skinGate';
+import { isOnSkin, touchesFaceFeature } from './skinGate';
+import { getFaceFeatureMask } from '../services/faceMeshLips';
 import { smoothClothesRgba } from './clothesSmooth';
 
 const AUTO_TRIM_MAX_DIM = 512;
@@ -175,6 +176,10 @@ export async function autoDetectPhotoSpots(
   const srcH = img.naturalHeight;
   if (srcW < 24 || srcH < 24) return [];
   const aiMask = await getPersonMask(src, img, srcW, srcH).catch(() => null);
+  // Exact eyes / brows / nose / lips / face outline from Face Mesh, kept free of auto spots
+  const featureCanvas = rawFaceZones?.length
+    ? await getFaceFeatureMask(src, img, srcW, srcH, rawFaceZones).catch(() => null)
+    : null;
 
   const oriented = getOrientedDimensions(srcW, srcH, edit.rotation);
   const crop = clampCropRect(edit.crop);
@@ -277,7 +282,14 @@ export async function autoDetectPhotoSpots(
   const hairCanvas = aiMask ? getHairMask(aiMask) : null;
   const hair = hairCanvas ? orientPersonMask(hairCanvas, edit, crop, dw, dh) : undefined;
   const skinMask = aiMask ? orientPersonMask(aiMask, edit, crop, dw, dh) : undefined;
+  const features = featureCanvas ? orientPersonMask(featureCanvas, edit, crop, dw, dh, 2048) : undefined;
   const safeSpots = spots
+    .filter(
+      (s) =>
+        !features ||
+        s.kind === 'backdrop' ||
+        !touchesFaceFeature(s.x, s.y, (s.radius * maxDim) / dw, (s.radius * maxDim) / dh, features)
+    )
     .filter((s) => !touchesHair(full, dw, dh, s.x * dw, s.y * dh, s.radius * maxDim, hair))
     // With the AI mask: blemishes must sit fully on skin, dust fully off the person
     .filter(
@@ -820,9 +832,10 @@ function orientPersonMask(
   edit: PhotoEditConfig,
   crop: PhotoCropRect,
   outW: number,
-  outH: number
+  outH: number,
+  maxEdge = 512
 ): PersonMask | undefined {
-  const scale = Math.min(1, 512 / Math.max(outW, outH));
+  const scale = Math.min(1, maxEdge / Math.max(outW, outH));
   const canvas = document.createElement('canvas');
   canvas.width = Math.max(1, Math.round(outW * scale));
   canvas.height = Math.max(1, Math.round(outH * scale));

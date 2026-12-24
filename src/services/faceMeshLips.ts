@@ -106,6 +106,101 @@ export async function meshCandidates(
   });
 }
 
+// Facial features auto spot removal must never touch (filled as convex hulls, then widened)
+const FEATURE_SETS = [
+  [33, 7, 163, 144, 145, 153, 154, 155, 133, 173, 157, 158, 159, 160, 161, 246], // right eye
+  [263, 249, 390, 373, 374, 380, 381, 382, 362, 398, 384, 385, 386, 387, 388, 466], // left eye
+  [70, 63, 105, 66, 107, 55, 65, 52, 53, 46], // right eyebrow
+  [300, 293, 334, 296, 336, 285, 295, 282, 283, 276], // left eyebrow
+  [1, 2, 4, 5, 19, 94, 97, 98, 326, 327, 64, 294, 48, 278, 129, 358, 219, 439, 115, 344, 220, 440], // nose tip, wings, nostrils
+  OUTER_LIP,
+];
+const FACE_OVAL = [
+  10, 338, 297, 332, 284, 251, 389, 356, 454, 323, 361, 288, 397, 365, 379, 378, 400, 377, 152, 148,
+  176, 149, 150, 136, 172, 58, 132, 93, 234, 127, 162, 21, 54, 103, 67, 109,
+];
+const FEATURE_MAX_EDGE = 2048;
+const MAX_FEATURE_FACES = 12;
+const featureCache = new Map<string, HTMLCanvasElement | null>();
+
+function convexHull(pts: { x: number; y: number }[]) {
+  const p = [...pts].sort((a, b) => a.x - b.x || a.y - b.y);
+  const cross = (o: { x: number; y: number }, a: { x: number; y: number }, b: { x: number; y: number }) =>
+    (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+  const lower: typeof p = [];
+  for (const q of p) {
+    while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], q) <= 0) lower.pop();
+    lower.push(q);
+  }
+  const upper: typeof p = [];
+  for (let i = p.length - 1; i >= 0; i--) {
+    while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], p[i]) <= 0) upper.pop();
+    upper.push(p[i]);
+  }
+  return lower.slice(0, -1).concat(upper.slice(0, -1));
+}
+
+/**
+ * Source-oriented mask (white = keep away) of eyes with lashes, brows, nose wings and nostrils,
+ * lips, and a band along the face outline (hairline, jaw shadow), from Face Mesh.
+ * Used to stop auto blemish removal from "healing" facial features. Null when unavailable.
+ */
+export async function getFaceFeatureMask(
+  srcKey: string,
+  source: CanvasImageSource,
+  srcW: number,
+  srcH: number,
+  faces: DetectedFaceZone[]
+): Promise<HTMLCanvasElement | null> {
+  if (!srcKey || faces.length === 0 || srcW <= 0 || srcH <= 0) return null;
+  const key = `${srcKey}|${faces
+    .slice(0, MAX_FEATURE_FACES)
+    .map((f) => `${Math.round(f.x * 1000)},${Math.round(f.y * 1000)}`)
+    .join(';')}`;
+  if (featureCache.has(key)) return featureCache.get(key) ?? null;
+  const landmarker = await loadLandmarker();
+  if (!landmarker) return null;
+
+  const k = Math.min(1, FEATURE_MAX_EDGE / Math.max(srcW, srcH));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(srcW * k));
+  canvas.height = Math.max(1, Math.round(srcH * k));
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = '#fff';
+  ctx.strokeStyle = '#fff';
+  ctx.lineJoin = 'round';
+  let drawn = 0;
+  for (const face of faces.slice(0, MAX_FEATURE_FACES)) {
+    try {
+      const hit = meshCrop(landmarker, source, srcW, srcH, face);
+      if (!hit) continue;
+      const pts = hit.points.map((p) => ({ x: (hit.left + p.x * hit.side) * k, y: (hit.top + p.y * hit.side) * k }));
+      const faceW = Math.hypot(pts[454].x - pts[234].x, pts[454].y - pts[234].y);
+      const trace = (poly: { x: number; y: number }[]) => {
+        ctx.beginPath();
+        poly.forEach((q, i) => (i === 0 ? ctx.moveTo(q.x, q.y) : ctx.lineTo(q.x, q.y)));
+        ctx.closePath();
+      };
+      ctx.lineWidth = Math.max(2, faceW * 0.07); // lashes, brow hairs, nostril shadows, lip line
+      for (const set of FEATURE_SETS) {
+        trace(convexHull(set.map((i) => pts[i])));
+        ctx.fill();
+        ctx.stroke();
+      }
+      ctx.lineWidth = Math.max(2, faceW * 0.1); // hairline, jaw and ear shadows
+      trace(FACE_OVAL.map((i) => pts[i]));
+      ctx.stroke();
+      drawn++;
+    } catch (err) {
+      console.warn('Face Mesh feature mask failed for a face:', err);
+    }
+  }
+  const result = drawn > 0 ? canvas : null;
+  if (featureCache.size >= 40) featureCache.delete(featureCache.keys().next().value!);
+  featureCache.set(key, result);
+  return result;
+}
+
 function meshOneFace(
   landmarker: FaceLandmarker,
   source: CanvasImageSource,

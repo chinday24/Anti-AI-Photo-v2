@@ -30,3 +30,21 @@ export function isOnSkin(
   }
   return around >= 7;
 }
+
+/**
+ * True when a spot (centre or a ring at 1.4x its radius) touches the Face Mesh
+ * feature mask: eyes and lashes, brows, nose wings / nostrils, lips, face outline.
+ */
+export function touchesFaceFeature(x: number, y: number, rx: number, ry: number, features: Mask): boolean {
+  const hit = (nx: number, ny: number) => {
+    const px = Math.max(0, Math.min(features.width - 1, Math.floor(nx * features.width)));
+    const py = Math.max(0, Math.min(features.height - 1, Math.floor(ny * features.height)));
+    return features.data[(py * features.width + px) * 4 + 3] > 40;
+  };
+  if (hit(x, y)) return true;
+  for (let a = 0; a < 12; a++) {
+    const ang = (a / 12) * Math.PI * 2;
+    if (hit(x + Math.cos(ang) * rx * 1.4, y + Math.sin(ang) * ry * 1.4)) return true;
+  }
+  return false;
+}
