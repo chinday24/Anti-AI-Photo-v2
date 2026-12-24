@@ -237,6 +237,8 @@ export function clonePhotoEdit(edit?: PhotoEditConfig): PhotoEditConfig {
       autoLipColor: '#C8233C',
       autoLipOpacity: 0.52,
       autoLipGloss: 0.25,
+      autoClothesSmooth: false,
+      autoClothesStrength: 0.6,
       strokes: [],
     };
   }
@@ -252,6 +254,8 @@ export function clonePhotoEdit(edit?: PhotoEditConfig): PhotoEditConfig {
     autoLipColor: edit.autoLipColor || '#C8233C',
     autoLipOpacity: edit.autoLipOpacity ?? 0.52,
     autoLipGloss: edit.autoLipGloss ?? 0.25,
+    autoClothesSmooth: Boolean(edit.autoClothesSmooth),
+    autoClothesStrength: edit.autoClothesStrength ?? 0.6,
     strokes: edit.strokes.map((s) => ({
       ...s,
       points: s.points.map((p) => ({ ...p })),
@@ -291,6 +295,7 @@ export function hasActivePhotoEdit(edit?: PhotoEditConfig): boolean {
   if (isCropModified(edit.crop)) return true;
   if (isColorModified(edit.color)) return true;
   if (edit.autoBackdropSmooth && edit.autoBackdropStrength > 0.01) return true;
+  if (edit.autoClothesSmooth) return true;
   if (edit.autoLipEnabled && (edit.autoLipOpacity ?? 0.52) > 0.01) return true;
   if (edit.strokes.length > 0) return true;
   return false;

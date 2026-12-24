@@ -454,7 +454,7 @@ function computeBackdropField(
   return { w, h, mask: soft, base, smooth };
 }
 
-/** Grey RGBA pixels aligned with the photo (any size): red 255 = person, 0 = backdrop. */
+/** RGBA pixels aligned with the photo (any size): red = person, green = clothes, blue = body skin. */
 export interface PersonMask {
   data: Uint8ClampedArray;
   width: number;
@@ -755,6 +755,7 @@ export function healStrokeRegion(
 export interface BodySpotOptions {
   sensitivity?: number; // 0..100
   maxSpots?: number;
+  aiMask?: PersonMask; // from the segmentation model, aligned with the photo
 }
 
 /**
@@ -838,6 +839,20 @@ export function detectBodySpotsInRgba(
     cLum[i] = l;
     cCb[i] = cb;
     cCr[i] = cr;
+    const ai = options.aiMask;
+    if (ai) {
+      const mx = Math.min(ai.width - 1, Math.floor((((i % cw) + 0.5) / cw) * ai.width));
+      const my = Math.min(ai.height - 1, Math.floor(((Math.floor(i / cw) + 0.5) / ch) * ai.height));
+      const at = (my * ai.width + mx) * 4;
+      if (ai.data[at + 1] > 170 && ai.data[at + 2] < 40) continue; // clothes: never patch
+      if (ai.data[at + 2] > 180) {
+        // The model is sure this is body skin, even in deep shade or odd light
+        allowed[i] = 1;
+        skinCells[i] = 1;
+        queue[tail++] = i;
+        continue;
+      }
+    }
     if (backdrop && backdrop.mask[i] > 0.2) continue;
     if (!isSkinToneRgb(r, g, b) || r - g < 8) continue;
     // Skin only turns paler where it is also brighter; beige fabric and furniture do not follow this

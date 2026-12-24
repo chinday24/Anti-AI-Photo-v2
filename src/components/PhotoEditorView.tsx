@@ -115,6 +115,11 @@ interface PhotoEditorViewProps {
     targetIds: string[],
     onProgress?: (done: number, total: number) => void
   ) => Promise<void>;
+  onBatchAutoClothes: (
+    strength: number,
+    targetIds: string[],
+    onProgress?: (done: number, total: number) => void
+  ) => Promise<void> | void;
   onBatchAutoWrinkle: (
     strength: number,
     tolerance: number,
@@ -181,6 +186,7 @@ export function PhotoEditorView({
   onBatchAutoEnhanceAll,
   onBatchAutoSpots,
   onBatchAutoWrinkle,
+  onBatchAutoClothes,
   onBatchAutoLip,
   onOpenLocalSave,
   onQuickDownloadZip,
@@ -376,7 +382,8 @@ export function PhotoEditorView({
   // Person mask for backdrop smoothing: computed only while it is switched on
   useEffect(() => {
     const loaded = loadedImgRef.current;
-    if (!photo || !currentEdit.autoBackdropSmooth || !loaded || loaded.src !== photo.src) return;
+    if (!photo || !loaded || loaded.src !== photo.src) return;
+    if (!currentEdit.autoBackdropSmooth && !currentEdit.autoClothesSmooth) return;
     if (loaded.personMask !== undefined) return;
     let cancelled = false;
     void getPersonMask(photo.src, loaded.img, loaded.img.naturalWidth, loaded.img.naturalHeight)
@@ -384,12 +391,15 @@ export function PhotoEditorView({
         if (cancelled || loadedImgRef.current?.src !== photo.src) return;
         loadedImgRef.current.personMask = mask;
         if (mask) setImgVersion((v) => v + 1);
+        else if (currentEdit.autoClothesSmooth) {
+          onNotify('AI không nhận ra người trong ảnh này nên chưa xoá nhăn áo được.', 'warn');
+        }
       })
       .catch(() => {});
     return () => {
       cancelled = true;
     };
-  }, [photo?.src, currentEdit.autoBackdropSmooth, imgVersion]);
+  }, [photo?.src, currentEdit.autoBackdropSmooth, currentEdit.autoClothesSmooth, imgVersion]);
 
   const commitEdit = useCallback(
     (next: PhotoEditConfig, recordHistory = true) => {
@@ -901,6 +911,23 @@ export function PhotoEditorView({
     } finally {
       setBatchProgress(null);
     }
+  };
+
+  const handleToggleAutoClothes = () => {
+    const nextEnabled = !currentEdit.autoClothesSmooth;
+    commitEdit({ ...clonePhotoEdit(currentEdit), autoClothesSmooth: nextEnabled });
+    onNotify(
+      nextEnabled ? 'Đã bật AI xoá nhăn áo.' : 'Đã tắt AI xoá nhăn áo.',
+      nextEnabled ? 'success' : 'info'
+    );
+  };
+
+  const runBatchAutoClothes = async () => {
+    if (selectedIds.length === 0) {
+      onNotify('Hãy chọn ít nhất 1 ảnh ở dải dưới để xoá nhăn áo hàng loạt.', 'warn');
+      return;
+    }
+    await onBatchAutoClothes(currentEdit.autoClothesStrength ?? 0.6, selectedIds);
   };
 
   const runBatchAutoLip = async () => {
@@ -1929,6 +1956,46 @@ export function PhotoEditorView({
                     <Trash2 className="w-3 h-3" />
                     <span>Xoá {activeStrokeCounts.autoHeal} điểm auto</span>
                   </button>
+                )}
+              </div>
+
+              <div className="rounded-xl border border-[#E5A93B]/30 bg-[#E5A93B]/[0.06] p-3 space-y-2.5">
+                <button
+                  type="button"
+                  data-testid="auto-clothes-btn"
+                  disabled={batchBusy}
+                  onClick={handleToggleAutoClothes}
+                  className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-3 rounded-lg bg-[#E5A93B] hover:bg-[#F0B84F] text-[#0B0B0C] text-xs font-semibold cursor-pointer disabled:opacity-55"
+                >
+                  <Wand2 className="w-3.5 h-3.5" />
+                  <span>
+                    {currentEdit.autoClothesSmooth ? 'Đang bật xoá nhăn áo (bấm để tắt)' : 'AI xoá nhăn áo'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="batch-auto-clothes-btn"
+                  disabled={batchBusy || selectedCount === 0}
+                  onClick={() => void runBatchAutoClothes()}
+                  className="w-full inline-flex items-center justify-center gap-1.5 py-2 rounded-lg border border-white/[0.12] bg-[#19191D] hover:bg-[#232329] text-[11px] font-medium text-[#F4F3EF] cursor-pointer disabled:opacity-45"
+                >
+                  <CopyCheck className="w-3.5 h-3.5 text-[#E5A93B]" />
+                  <span>Nhăn áo ({selectedCount} ảnh)</span>
+                </button>
+                {currentEdit.autoClothesSmooth && (
+                  <EditSlider
+                    label="Độ mịn áo"
+                    value={Math.round((currentEdit.autoClothesStrength ?? 0.6) * 100)}
+                    min={20}
+                    max={100}
+                    display={`${Math.round((currentEdit.autoClothesStrength ?? 0.6) * 100)}%`}
+                    onChange={(v) =>
+                      commitEdit(
+                        { ...clonePhotoEdit(currentEdit), autoClothesStrength: v / 100 },
+                        false
+                      )
+                    }
+                  />
                 )}
               </div>
 

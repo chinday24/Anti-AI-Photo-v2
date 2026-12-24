@@ -428,7 +428,7 @@ export async function renderProtectedCanvas(
           editFaceZones
         ).catch(() => editFaceZones);
       }
-      const personMask = options.photoEdit.autoBackdropSmooth
+      const personMask = options.photoEdit.autoBackdropSmooth || options.photoEdit.autoClothesSmooth
         ? await getPersonMask(
             photoSrc,
             rawDrawable.source,

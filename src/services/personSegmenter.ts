@@ -2,7 +2,7 @@ import { FilesetResolver, ImageSegmenter } from '@mediapipe/tasks-vision';
 
 /**
  * Person / backdrop segmentation (MediaPipe selfie multiclass model), offline, GPU first.
- * Returns a grey mask in source orientation: white = person, black = backdrop.
+ * Returns a mask in source orientation: red = person, green = clothes, blue = body skin.
  * Any failure returns null and backdrop smoothing works as it did without the model.
  */
 const WASM_BASE_PATH = '/mediapipe/wasm';
@@ -56,8 +56,12 @@ export async function getPersonMask(
     input.getContext('2d')!.drawImage(source, 0, 0, input.width, input.height);
 
     const result = segmenter.segment(input);
-    const background = result.confidenceMasks?.[0]; // class 0 = background
-    if (background) {
+    // Classes: 0 background, 1 hair, 2 body skin, 3 face skin, 4 clothes, 5 accessories
+    const masks = result.confidenceMasks;
+    const background = masks?.[0];
+    if (masks && background) {
+      const skin = masks[2]?.getAsFloat32Array();
+      const clothes = masks[4]?.getAsFloat32Array();
       const values = background.getAsFloat32Array();
       const canvas = document.createElement('canvas');
       canvas.width = background.width;
@@ -67,7 +71,10 @@ export async function getPersonMask(
       let person = 0;
       for (let p = 0; p < values.length; p++) {
         const v = Math.round((1 - values[p]) * 255);
-        image.data.set([v, v, v, 255], p * 4);
+        image.data.set(
+          [v, Math.round((clothes?.[p] ?? 0) * 255), Math.round((skin?.[p] ?? 0) * 255), 255],
+          p * 4
+        );
         if (v > 150) person++;
       }
       ctx.putImageData(image, 0, 0);

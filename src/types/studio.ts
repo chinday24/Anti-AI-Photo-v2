@@ -216,6 +216,8 @@ export interface PhotoEditConfig {
   autoLipColor?: string; // hex color for auto lip tint
   autoLipOpacity?: number; // 0..1
   autoLipGloss?: number; // 0..1
+  autoClothesSmooth?: boolean; // AI clothing de-wrinkle
+  autoClothesStrength?: number; // 0..1
   strokes: RetouchStroke[];
 }
 

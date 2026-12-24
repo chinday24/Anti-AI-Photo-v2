@@ -2870,6 +2870,23 @@ export default function App() {
               onProgress?.(targets.length, targets.length);
               notify(`Đã bật Auto xoá nhăn phông cho ${targets.length} ảnh đã chọn!`, 'success');
             }}
+            onBatchAutoClothes={async (strength, targetIds, onProgress) => {
+              const targets = photos.filter((p) => targetIds.includes(p.id));
+              const idSet = new Set(targets.map((p) => p.id));
+              setPhotos((prev) =>
+                prev.map((p) => {
+                  if (!idSet.has(p.id)) return p;
+                  const next: PhotoEditConfig = {
+                    ...clonePhotoEdit(p.edit),
+                    autoClothesSmooth: true,
+                    autoClothesStrength: strength,
+                  };
+                  return { ...p, edit: hasActivePhotoEdit(next) ? next : undefined };
+                })
+              );
+              onProgress?.(targets.length, targets.length);
+              notify(`Đã bật Auto xoá nhăn áo cho ${targets.length} ảnh đã chọn!`, 'success');
+            }}
             onBatchAutoLip={async (color, opacity, gloss, targetIds, onProgress) => {
               const targets = photos.filter((p) => targetIds.includes(p.id));
               const idSet = new Set(targets.map((p) => p.id));

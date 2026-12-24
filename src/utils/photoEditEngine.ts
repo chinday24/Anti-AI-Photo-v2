@@ -32,6 +32,9 @@ import {
   smoothWrinkleRegion,
 } from './retouchCore';
 
+import { getPersonMask } from '../services/personSegmenter';
+import { smoothClothesRgba } from './clothesSmooth';
+
 const AUTO_TRIM_MAX_DIM = 512;
 const AUTO_COLOR_MAX_DIM = 256;
 const AUTO_SPOT_MAX_DIM = 640;
@@ -168,6 +171,7 @@ export async function autoDetectPhotoSpots(
   const srcW = img.naturalWidth;
   const srcH = img.naturalHeight;
   if (srcW < 24 || srcH < 24) return [];
+  const aiMask = await getPersonMask(src, img, srcW, srcH).catch(() => null);
 
   const oriented = getOrientedDimensions(srcW, srcH, edit.rotation);
   const crop = clampCropRect(edit.crop);
@@ -255,7 +259,12 @@ export async function autoDetectPhotoSpots(
   }
 
   const full = ctx.getImageData(0, 0, dw, dh).data;
-  addSpots(detectBodySpotsInRgba(full, dw, dh, faces, { sensitivity: options.sensitivity }));
+  addSpots(
+    detectBodySpotsInRgba(full, dw, dh, faces, {
+      sensitivity: options.sensitivity,
+      aiMask: aiMask ? orientPersonMask(aiMask, edit, crop, dw, dh) : undefined,
+    })
+  );
 
   if (options.includeBackdropDust) {
     addSpots(scanRegion(0, 0, dw, dh, options).filter((s) => s.kind === 'backdrop'));
@@ -821,6 +830,17 @@ export function renderEditedToCanvas(
       mappedFaces,
       opts.personMask ? orientPersonMask(opts.personMask, edit, crop, outW, outH) : undefined
     );
+  }
+
+  // Step 3b: AI clothing crease smoothing (needs the segmentation mask)
+  if (edit.autoClothesSmooth && opts.personMask) {
+    const mask = orientPersonMask(opts.personMask, edit, crop, outW, outH);
+    if (mask) {
+      const imgData = ctx.getImageData(0, 0, outW, outH);
+      if (smoothClothesRgba(imgData.data, outW, outH, edit.autoClothesStrength ?? 0.6, mask)) {
+        ctx.putImageData(imgData, 0, 0);
+      }
+    }
   }
 
   // Step 4: Manual wrinkle smoothing brush strokes
