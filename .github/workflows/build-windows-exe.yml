@@ -35,3 +35,4 @@ jobs:
         with:
           name: Anti-AI-Photo-WindowsV3.0
           path: release/*.exe
+          retention-days: 1
