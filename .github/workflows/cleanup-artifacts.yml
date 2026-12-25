@@ -1,0 +1,54 @@
+name: Cleanup old build artifacts
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 3 * * *"
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Keep build #19 and the latest 3 successful builds
+        uses: actions/github-script@v8
+        with:
+          script: |
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+
+            const runs = await github.paginate(
+              github.rest.actions.listWorkflowRuns,
+              { owner, repo, workflow_id: "build-windows-exe.yml", status: "completed", per_page: 100 }
+            );
+
+            const successful = runs
+              .filter(run => run.conclusion === "success")
+              .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+
+            const keepRunIds = new Set([
+              ...successful.filter(run => run.run_number === 19).map(run => run.id),
+              ...successful.slice(0, 3).map(run => run.id)
+            ]);
+
+            const artifacts = await github.paginate(
+              github.rest.actions.listArtifactsForRepo,
+              { owner, repo, per_page: 100 }
+            );
+
+            let deleted = 0;
+            for (const artifact of artifacts) {
+              if (!artifact.expired && !keepRunIds.has(artifact.workflow_run?.id)) {
+                await github.rest.actions.deleteArtifact({
+                  owner, repo, artifact_id: artifact.id
+                });
+                deleted++;
+                core.info(`Deleted artifact ${artifact.id} (${artifact.name})`);
+              }
+            }
+
+            core.info(`Kept successful run IDs: ${[...keepRunIds].join(", ")}`);
+            core.info(`Deleted ${deleted} old artifacts.`);
