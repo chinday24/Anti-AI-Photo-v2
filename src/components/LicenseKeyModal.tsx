@@ -303,6 +303,14 @@ export function LicenseKeyModal({
             </div>
           )}
 
+          {window.antiAiDesktop?.demoV3 && (
+            <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-200">
+              <b>V3 DEMO · Dữ liệu thử riêng</b>
+              <p className="mt-1">Sao chép mã CPU ở dưới, tạo key trong Admin Demo rồi nhập key vào app.</p>
+              <button type="button" className="mt-2 px-3 py-2 rounded-lg bg-amber-500 text-black font-semibold"
+                onClick={() => void window.antiAiDesktop?.openDemoV3Admin?.()}>Mở Admin V3 Demo</button>
+            </div>
+          )}
           {/* Machine CPU Hardware ID Box */}
           <div className="rounded-xl bg-[#0B0B0E] border border-white/[0.09] p-3.5 space-y-2">
             <div className="flex items-center justify-between gap-2">

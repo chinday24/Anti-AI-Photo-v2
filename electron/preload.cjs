@@ -2,6 +2,9 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 const desktopApi = {
   isElectron: true,
+  demoV3: true,
+  verifyDemoV3: (key) => ipcRenderer.invoke('demo-v3:verify', key),
+  openDemoV3Admin: () => ipcRenderer.invoke('demo-v3:open-admin'),
   platform: process.platform,
   setExportActive: (active) => ipcRenderer.send('desktop:set-export-active', Boolean(active)),
   zoomIn: () => ipcRenderer.invoke('desktop:zoom-step', 0.1),

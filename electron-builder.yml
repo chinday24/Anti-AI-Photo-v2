@@ -1,5 +1,5 @@
-appId: com.chinh.antiaiphoto
-productName: Anti AI Photo
+appId: com.chinh.antiaiphoto.v3demo
+productName: Anti AI Photo V3 Demo
 copyright: "Copyright © 2026 Chinh"
 directories:
   output: release
@@ -24,15 +24,15 @@ win:
       arch:
         - x64
   requestedExecutionLevel: asInvoker
-  artifactName: Anti-AI-Photo-${version}-${arch}.${ext}
+  artifactName: Anti-AI-Photo-V3-DEMO-${version}-${arch}.${ext}
 nsis:
-  artifactName: Anti-AI-Photo-${version}-${arch}-nsis.${ext}
+  artifactName: Anti-AI-Photo-V3-DEMO-${version}-${arch}-nsis.${ext}
   oneClick: false
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
-  shortcutName: Anti AI Photo
+  shortcutName: Anti AI Photo V3 Demo
   perMachine: false
   deleteAppDataOnUninstall: false
 portable:
-  artifactName: Anti-AI-Photo-Portable-${version}-${arch}.${ext}
+  artifactName: Anti-AI-Photo-V3-DEMO-Portable-${version}-${arch}.${ext}

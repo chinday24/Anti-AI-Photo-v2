@@ -14,6 +14,9 @@ interface LocalScanResult {
 
 interface AntiAiDesktopBridge {
   isElectron: boolean;
+  demoV3?: boolean;
+  verifyDemoV3?: (key: string) => Promise<import('../services/licenseService').LicenseVerifyOutcome>;
+  openDemoV3Admin?: () => Promise<void>;
   platform: string;
   setExportActive: (active: boolean) => void;
   zoomIn: () => Promise<number>;

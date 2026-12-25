@@ -6,6 +6,14 @@ const http = require('http');
 const os = require('os');
 const path = require('path');
 
+// Isolated DEMO branch: never share production app data/cache or license state.
+app.setName('Anti AI Photo V3 DEMO');
+const demoDataDir=path.join(app.getPath('appData'),'Anti AI Photo V3 DEMO');
+fs.mkdirSync(demoDataDir,{recursive:true});
+app.setPath('userData',demoDataDir);
+const {createDemoV3}=require('./demo-v3.cjs');
+const demoV3=createDemoV3({file:path.join(app.getPath('userData'),'demo-v3-license.json')});
+let demoAdminUrl;
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) {
   app.quit();
@@ -270,7 +278,7 @@ function createWindow() {
     fullscreenable: true,
     frame: true,
     backgroundColor: '#0B0B0C',
-    title: 'Anti AI Photo — Watermark, Resize & Bảo vệ bản quyền (© Chinh)',
+    title: 'Anti AI Photo — V3 DEMO (Dữ liệu thử)',
     autoHideMenuBar: true,
     show: false,
     webPreferences: {
@@ -982,7 +990,18 @@ app.on('second-instance', () => {
   }
 });
 
+ipcMain.handle('demo-v3:verify', async (event,rawKey)=>{
+  if(event.sender!==mainWindow?.webContents)throw Error('Invalid sender');
+  const identity=await getHardwareMachineIdentity();
+  return demoV3.verify(rawKey,identity.machineId);
+});
+ipcMain.handle('demo-v3:open-admin', async event=>{
+  if(event.sender!==mainWindow?.webContents)throw Error('Invalid sender');
+  demoAdminUrl=demoAdminUrl||await demoV3.start();
+  await shell.openExternal(demoAdminUrl);
+});
 app.whenReady().then(async () => {
+  demoAdminUrl=await demoV3.start();
   // Clean Electron token from User-Agent so Google Sign-In popup works without browser restrictions
   try {
     const defaultUA = session.defaultSession.getUserAgent();
@@ -1011,6 +1030,7 @@ app.whenReady().then(async () => {
 });
 
 app.on('will-quit', () => {
+  void demoV3.close();
   if (localServer) {
     try {
       localServer.close();

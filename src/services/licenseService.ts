@@ -44,9 +44,9 @@ export const SUPER_ADMIN_EMAILS = ['chinhmanh29@gmail.com', 'baebechinh@gmail.co
 const LICENSES_COLLECTION = 'licenses';
 const ADMINS_COLLECTION = 'admins';
 const TRIALS_COLLECTION = 'trials';
-const CACHED_LICENSE_STORAGE_KEY = 'antiai_active_license_v1';
-const CACHED_TRIAL_STORAGE_KEY = 'antiai_trial_state_v2';
-const HIGH_WATER_MARK_KEY = 'antiai_clock_hwm_v2';
+const CACHED_LICENSE_STORAGE_KEY = 'antiai_demo_v3_license_v1';
+const CACHED_TRIAL_STORAGE_KEY = 'antiai_demo_v3_trial_v1';
+const HIGH_WATER_MARK_KEY = 'antiai_demo_v3_hwm_v1';
 
 const KEY_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const KEY_ID_REGEX = /^[A-Z0-9_-]{6,40}$/;
@@ -533,116 +533,14 @@ export async function activateLicenseKey(
     };
   }
 
-  const identity = await getMachineIdentity();
-  const deviceId = identity.machineId;
-  const path = `${LICENSES_COLLECTION}/${key}`;
-
+  // Demo builds use the main-process local test ledger; never verify demo keys against Firebase.
+  if (!window.antiAiDesktop?.demoV3 || !window.antiAiDesktop.verifyDemoV3) return { ok:false, reason:'offline', message:'Hãy mở bản Electron V3 Demo.' };
   try {
-    const ref = doc(db, LICENSES_COLLECTION, key);
-    const snap = await getDoc(ref);
-    if (!snap.exists()) {
-      return {
-        ok: false,
-        reason: 'not_found',
-        message: 'License Key không tồn tại hoặc đã bị xoá.',
-      };
-    }
-
-    const record = mapDocToLicense(snap.data() as Record<string, unknown>, snap.id);
-    if (record.status === 'revoked') {
-      return {
-        ok: false,
-        reason: 'revoked',
-        message: 'License Key này đã bị Admin khoá tạm thời.',
-      };
-    }
-
-    const nowMs = Date.now();
-    if (!record.isLifetime && (!record.expiresAtMs || record.expiresAtMs <= nowMs)) {
-      return {
-        ok: false,
-        reason: 'expired',
-        message: 'License Key đã hết hạn sử dụng. Vui lòng liên hệ Admin để gia hạn.',
-      };
-    }
-
-    const alreadyBound = record.boundDevices.includes(deviceId);
-    if (!alreadyBound && identity.verified === false) {
-      // Hardware read was degraded: binding this temporary ID would later count the
-      // same PC as a second device. Ask the user to retry instead.
-      return {
-        ok: false,
-        reason: 'error',
-        message:
-          'Chưa đọc được mã CPU của máy này (Windows đang bận). Vui lòng đợi vài giây rồi bấm kích hoạt lại.',
-      };
-    }
-    if (!alreadyBound && record.boundDevices.length >= record.maxDevices) {
-      return {
-        ok: false,
-        reason: 'device_limit',
-        message: `Key đã kích hoạt đủ ${record.maxDevices}/${record.maxDevices} thiết bị. Nhờ Admin đặt lại thiết bị để chuyển máy.`,
-      };
-    }
-
-    const nextDevices = alreadyBound
-      ? record.boundDevices
-      : [...record.boundDevices, deviceId];
-
-    // Record activation / heartbeat atomically (respects strict Firestore update allowlist)
-    try {
-      await updateDoc(ref, {
-        boundDevices: nextDevices,
-        // Send the stored value back untouched: rules require it to be identical
-        activatedAt: snap.data().activatedAt ?? serverTimestamp(),
-        lastUsedAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    } catch {
-      // If device binding heartbeat fails due to clock skew or concurrent bind, re-read safely
-      // Do not fail already-bound valid keys on transient write errors
-      if (!alreadyBound) {
-        return {
-          ok: false,
-          reason: 'error',
-          message: 'Không thể đăng ký thiết bị với máy chủ. Vui lòng thử lại.',
-        };
-      }
-    }
-
-    const cached: CachedLicenseState = {
-      key: record.key,
-      label: record.label,
-      status: record.status,
-      isLifetime: record.isLifetime,
-      expiresAtMs: record.expiresAtMs,
-      maxDevices: record.maxDevices,
-      boundCount: nextDevices.length,
-      lastCheckedAtMs: Date.now(),
-      deviceId,
-    };
-    saveCachedLicense(cached);
-    return { ok: true, license: cached, alreadyBound };
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    if (
-      msg.toLowerCase().includes('offline') ||
-      msg.toLowerCase().includes('unavailable') ||
-      msg.toLowerCase().includes('network')
-    ) {
-      return {
-        ok: false,
-        reason: 'offline',
-        message:
-          'Không kết nối được cơ sở dữ liệu kiểm tra key. Vui lòng kiểm tra Internet rồi thử lại.',
-      };
-    }
-    return {
-      ok: false,
-      reason: 'error',
-      message: `Lỗi kiểm tra License Key (${path}): ${msg}`,
-    };
-  }
+    const outcome = await window.antiAiDesktop.verifyDemoV3(key);
+    if (outcome.ok) saveCachedLicense(outcome.license);
+    else clearCachedLicense();
+    return outcome;
+  } catch { return {ok:false,reason:'offline',message:'Không kết nối được Admin V3 Demo.'}; }
 }
 
 export async function revalidateCachedLicense(): Promise<LicenseVerifyOutcome | null> {
@@ -678,91 +576,25 @@ export function subscribeToLicenseKey(
   onEvent: (event: LicenseRealtimeEvent) => void,
   onError?: (error: Error) => void
 ): () => void {
-  const key = normalizeLicenseKeyInput(rawKey);
-  if (!isValidLicenseKeyFormat(key)) {
-    return () => {};
-  }
-
-  const deviceId = normalizeMachineId(deviceIdInput || '');
-  const path = `${LICENSES_COLLECTION}/${key}`;
-  const ref = doc(db, LICENSES_COLLECTION, key);
-
-  return onSnapshot(
-    ref,
-    (snap) => {
-      if (!snap.exists()) {
+  let stopped=false, busy=false;
+  const poll=async()=>{
+    if(stopped||busy)return;busy=true;
+    try{
+      const result=await activateLicenseKey(rawKey);
+      if(stopped)return;
+      if(result.ok){
+        const l=result.license;
+        const record: LicenseRecord={key:l.key,label:l.label,status:l.status,isLifetime:l.isLifetime,expiresAtMs:l.expiresAtMs,durationDays:0,maxDevices:1,boundDevices:[l.deviceId],activatedAtMs:null,lastUsedAtMs:l.lastCheckedAtMs,createdBy:'demo',createdAtMs:null,updatedAtMs:l.lastCheckedAtMs};
+        onEvent({kind:'active',record,cached:l});
+      }else{
         clearCachedLicense();
-        onEvent({
-          kind: 'deleted',
-          message: 'License Key không tồn tại hoặc đã bị Admin xoá.',
-        });
-        return;
+        onEvent({kind:result.reason==='device_limit'?'device_removed':'deleted',message:result.message});
       }
-
-      const record = mapDocToLicense(snap.data() as Record<string, unknown>, snap.id);
-      const cached: CachedLicenseState = {
-        key: record.key,
-        label: record.label,
-        status: record.status,
-        isLifetime: record.isLifetime,
-        expiresAtMs: record.expiresAtMs,
-        maxDevices: record.maxDevices,
-        boundCount: record.boundDevices.length,
-        lastCheckedAtMs: Date.now(),
-        deviceId: deviceId || getOrCreateDeviceId(),
-      };
-
-      if (record.status === 'revoked') {
-        saveCachedLicense(cached);
-        onEvent({
-          kind: 'revoked',
-          record,
-          cached,
-          message: 'License Key này đã bị Admin khoá tạm thời.',
-        });
-        return;
-      }
-
-      // Only kick this device on server-confirmed snapshots to avoid false kicks from stale offline cache
-      if (
-        isValidMachineId(deviceId) &&
-        !snap.metadata.fromCache &&
-        !snap.metadata.hasPendingWrites &&
-        !record.boundDevices.includes(deviceId)
-      ) {
-        clearCachedLicense();
-        onEvent({
-          kind: 'device_removed',
-          message:
-            'Thiết bị này đã bị Admin gỡ khỏi License Key. Vui lòng kích hoạt lại hoặc liên hệ Admin.',
-        });
-        return;
-      }
-
-      const effectiveNow = computeSafeNowMs(Date.now(), getHighWaterMarkMs(), 0);
-      if (
-        !record.isLifetime &&
-        (!record.expiresAtMs || record.expiresAtMs <= effectiveNow)
-      ) {
-        saveCachedLicense(cached);
-        onEvent({
-          kind: 'expired',
-          record,
-          cached,
-          message:
-            'License Key đã hết hạn sử dụng. Vui lòng liên hệ Admin để gia hạn.',
-        });
-        return;
-      }
-
-      saveCachedLicense(cached);
-      onEvent({ kind: 'active', record, cached });
-    },
-    (err) => {
-      logFirestoreListenerError(err, OperationType.GET, path);
-      onError?.(err instanceof Error ? err : new Error(String(err)));
-    }
-  );
+    }catch(e){clearCachedLicense();if(!stopped)onEvent({kind:'deleted',message:'Mất kết nối Admin V3 Demo.'});onError?.(e instanceof Error?e:new Error(String(e)))}
+    finally{busy=false}
+  };
+  void poll();const timer=window.setInterval(()=>void poll(),15000);
+  return ()=>{stopped=true;window.clearInterval(timer)};
 }
 
 // ===============================================================
@@ -1196,173 +1028,19 @@ function mapDocToTrial(data: Record<string, unknown>, id: string): TrialRecord {
 export async function initOrSyncTrial(
   identityInput?: ResolvedMachineIdentity
 ): Promise<{ trial: CachedTrialState; online: boolean; identity: ResolvedMachineIdentity }> {
-  const identity = identityInput ?? (await getMachineIdentity());
-  const machineId = normalizeMachineId(identity.machineId);
-  const cpuLabel = (identity.cpuLabel || '').slice(0, 120);
-  const ref = doc(db, TRIALS_COLLECTION, machineId);
-
-  try {
-    const snap = await getDoc(ref);
-    if (snap.exists()) {
-      const record = mapDocToTrial(snap.data() as Record<string, unknown>, snap.id);
-      // Heartbeat lastSeenAt (rules block any change to expiresAt/startedAt/blocked)
-      let syncedLastSeen = record.lastSeenAtMs;
-      try {
-        await updateDoc(ref, {
-          cpuLabel,
-          lastSeenAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        const refreshed = await getDoc(ref);
-        if (refreshed.exists()) {
-          const freshRec = mapDocToTrial(
-            refreshed.data() as Record<string, unknown>,
-            refreshed.id
-          );
-          syncedLastSeen = freshRec.lastSeenAtMs;
-        }
-      } catch {
-        // Ignore non-fatal heartbeat failures
-      }
-      const serverOffsetMs = syncedLastSeen - Date.now();
-      const cached: CachedTrialState = {
-        machineId: record.machineId,
-        cpuLabel: cpuLabel || record.cpuLabel,
-        source: record.source,
-        startedAtMs: record.startedAtMs,
-        expiresAtMs: record.expiresAtMs,
-        blocked: record.blocked,
-        lastServerMs: Math.max(syncedLastSeen, Date.now()),
-        serverOffsetMs,
-      };
-      saveCachedTrial(cached);
-      return { trial: cached, online: true, identity };
-    }
-
-    // Check if local cache already recorded an earlier trial for this exact CPU ID
-    // (prevents accidental offline reset if doc was somehow removed while online)
-    const nowLocal = Date.now();
-    await setDoc(ref, {
-      machineId,
-      cpuLabel,
-      source: identity.source,
-      startedAt: serverTimestamp(),
-      expiresAt: Timestamp.fromMillis(nowLocal + TRIAL_DURATION_MS),
-      lastSeenAt: serverTimestamp(),
-      blocked: false,
-      updatedAt: serverTimestamp(),
-    });
-
-    const createdSnap = await getDoc(ref);
-    if (createdSnap.exists()) {
-      const record = mapDocToTrial(
-        createdSnap.data() as Record<string, unknown>,
-        createdSnap.id
-      );
-      const cached: CachedTrialState = {
-        machineId: record.machineId,
-        cpuLabel: record.cpuLabel,
-        source: record.source,
-        startedAtMs: record.startedAtMs,
-        expiresAtMs: record.expiresAtMs,
-        blocked: record.blocked,
-        lastServerMs: record.lastSeenAtMs,
-        serverOffsetMs: record.lastSeenAtMs - Date.now(),
-      };
-      saveCachedTrial(cached);
-      return { trial: cached, online: true, identity };
-    }
-  } catch {
-    // Offline fallback: reuse existing cached trial for this exact machineId if present
-    const existing = getCachedTrial();
-    if (existing && existing.machineId === machineId) {
-      bumpHighWaterMarkMs(Date.now());
-      return { trial: existing, online: false, identity };
-    }
-    const localStart = Math.max(Date.now(), getHighWaterMarkMs());
-    const localTrial: CachedTrialState = {
-      machineId,
-      cpuLabel,
-      source: identity.source,
-      startedAtMs: localStart,
-      expiresAtMs: localStart + TRIAL_DURATION_MS,
-      blocked: false,
-      lastServerMs: localStart,
-      serverOffsetMs: 0,
-    };
-    saveCachedTrial(localTrial);
-    return { trial: localTrial, online: false, identity };
-  }
-
-  const fallbackStart = Math.max(Date.now(), getHighWaterMarkMs());
-  const fallback: CachedTrialState = {
-    machineId,
-    cpuLabel,
-    source: identity.source,
-    startedAtMs: fallbackStart,
-    expiresAtMs: fallbackStart + TRIAL_DURATION_MS,
-    blocked: false,
-    lastServerMs: fallbackStart,
-    serverOffsetMs: 0,
-  };
-  saveCachedTrial(fallback);
-  return { trial: fallback, online: false, identity };
+  const identity=identityInput??await getMachineIdentity();
+  const t=Date.now();
+  const trial:CachedTrialState={machineId:identity.machineId,cpuLabel:identity.cpuLabel||'',source:identity.source,startedAtMs:t,expiresAtMs:t,blocked:false,lastServerMs:t,serverOffsetMs:0};
+  saveCachedTrial(trial);return {trial,online:true,identity};
 }
 
-/**
- * Realtime listener for the current machine's trial record (/trials/{machineId}).
- * Updates immediately when Admin blocks, unblocks, extends, or resets the device trial.
- * Never writes back to Firestore inside the snapshot callback.
- */
 export function subscribeToTrial(
   machineIdInput: string,
   onUpdate: (trial: CachedTrialState) => void,
   onDeleted?: () => void,
   onError?: (error: Error) => void
 ): () => void {
-  const machineId = normalizeMachineId(machineIdInput);
-  if (!isValidMachineId(machineId)) {
-    return () => {};
-  }
-
-  const path = `${TRIALS_COLLECTION}/${machineId}`;
-  const ref = doc(db, TRIALS_COLLECTION, machineId);
-
-  return onSnapshot(
-    ref,
-    (snap) => {
-      if (!snap.exists()) {
-        onDeleted?.();
-        return;
-      }
-
-      const record = mapDocToTrial(snap.data() as Record<string, unknown>, snap.id);
-      const prev = getCachedTrial();
-      const sameMachine = prev && prev.machineId === record.machineId;
-      const serverOffsetMs = sameMachine ? prev.serverOffsetMs : 0;
-      const lastServerMs = Math.max(
-        sameMachine ? prev.lastServerMs : 0,
-        record.lastSeenAtMs
-      );
-
-      const nextCached: CachedTrialState = {
-        machineId: record.machineId,
-        cpuLabel: record.cpuLabel || (sameMachine ? prev.cpuLabel : ''),
-        source: record.source,
-        startedAtMs: record.startedAtMs,
-        expiresAtMs: record.expiresAtMs,
-        blocked: record.blocked,
-        lastServerMs,
-        serverOffsetMs,
-      };
-      saveCachedTrial(nextCached);
-      onUpdate(nextCached);
-    },
-    (err) => {
-      logFirestoreListenerError(err, OperationType.GET, path);
-      onError?.(err instanceof Error ? err : new Error(String(err)));
-    }
-  );
+  return ()=>{};
 }
 
 export async function listAllTrials(maxCount = 200): Promise<TrialRecord[]> {
