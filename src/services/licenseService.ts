@@ -1193,6 +1193,22 @@ function mapDocToTrial(data: Record<string, unknown>, id: string): TrialRecord {
   };
 }
 
+/** Sends a lightweight presence heartbeat without changing the trial duration or lock state. */
+export async function heartbeatTrial(identityInput?: ResolvedMachineIdentity): Promise<void> {
+  try {
+    const identity = identityInput ?? (await getMachineIdentity());
+    const machineId = normalizeMachineId(identity.machineId);
+    const ref = doc(db, TRIALS_COLLECTION, machineId);
+    await updateDoc(ref, {
+      cpuLabel: (identity.cpuLabel || '').slice(0, 120),
+      lastSeenAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Presence is best-effort; never interrupt photo editing or export.
+  }
+}
+
 export async function initOrSyncTrial(
   identityInput?: ResolvedMachineIdentity
 ): Promise<{ trial: CachedTrialState; online: boolean; identity: ResolvedMachineIdentity }> {
