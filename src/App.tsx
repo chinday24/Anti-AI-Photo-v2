@@ -64,6 +64,7 @@ import {
   getCachedLicense,
   getCachedTrial,
   getHighWaterMarkMs,
+  heartbeatTrial,
   initOrSyncTrial,
   revalidateCachedLicense,
   subscribeToLicenseKey,
@@ -682,9 +683,11 @@ export default function App() {
     return unsubscribe;
   }, []);
 
-  // Resolve hardware CPU ID & sync 1-hour trial state from Firestore on startup
+  // Resolve machine identity, sync trial state, then report presence every minute.
+  // Presence writes only lastSeenAt/cpuLabel; it never extends a trial or changes its lock.
   useEffect(() => {
     let cancelled = false;
+    let heartbeatId: number | undefined;
     void (async () => {
       const identity = await getMachineIdentity();
       if (cancelled) return;
@@ -694,9 +697,13 @@ export default function App() {
       setTrialState(trial);
       setClockTickMs(Date.now());
       setTrialSyncedOnce(true);
+      heartbeatId = window.setInterval(() => {
+        void heartbeatTrial(identity);
+      }, 60_000);
     })();
     return () => {
       cancelled = true;
+      if (heartbeatId !== undefined) window.clearInterval(heartbeatId);
     };
   }, []);
 
