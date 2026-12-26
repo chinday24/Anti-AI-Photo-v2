@@ -308,53 +308,6 @@ service cloud.firestore {
     }
 
     // ===============================================================
-    // /licenses_lich/{keyId} — Auto Lịch keys (same rules as /licenses)
-    // ===============================================================
-    match /licenses_lich/{keyId} {
-      // Exact-key lookup allows desktop/web app to verify a key the user already possesses.
-      // Collection enumeration (list) is strictly restricted to admins.
-      allow get: if isValidLicenseKeyId(keyId);
-
-      allow list: if isAdmin();
-
-      allow create: if isVerifiedUser()
-        && isValidLicenseKeyId(keyId)
-        && isValidLicenseKey(incoming(), keyId)
-        && incoming().createdBy == request.auth.uid
-        && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time
-        && isAdmin();
-
-      allow update: if isValidLicenseKeyId(keyId)
-        && isValidLicenseKey(incoming(), keyId)
-        && incoming().key == existing().key
-        && incoming().createdBy == existing().createdBy
-        && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time
-        && (
-          (
-            isVerifiedUser()
-            && isAdmin()
-            && incoming().diff(existing()).affectedKeys().hasOnly([
-              'label',
-              'status',
-              'isLifetime',
-              'expiresAt',
-              'durationDays',
-              'maxDevices',
-              'boundDevices',
-              'updatedAt'
-            ])
-          )
-          || isValidDeviceBindAction(incoming(), existing())
-        );
-
-      allow delete: if isValidLicenseKeyId(keyId)
-        && isVerifiedUser()
-        && isAdmin();
-    }
-
-    // ===============================================================
     // /trials/{machineId} — 1-Hour Per-Machine Trial (CPU Hardware ID)
     // ===============================================================
     match /trials/{machineId} {
