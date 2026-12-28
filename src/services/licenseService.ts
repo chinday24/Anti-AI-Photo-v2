@@ -203,7 +203,9 @@ function mapDocToLicense(data: Record<string, unknown>, id: string): LicenseReco
         ? data.packageName.trim()
         : Boolean(data.isLifetime)
           ? 'Vĩnh viễn'
-          : 'Gói theo giờ',
+          : typeof data.durationDays === 'number' && Number.isFinite(data.durationDays) && data.durationDays > 0
+            ? `Gói ${Math.round(data.durationDays)} ngày`
+            : 'Gói theo giờ',
     status: data.status === 'revoked' ? 'revoked' : 'active',
     isLifetime: Boolean(data.isLifetime),
     expiresAtMs: toMillis(data.expiresAt),
@@ -361,7 +363,9 @@ export function getCachedLicense(): CachedLicenseState | null {
           ? parsed.packageName.trim()
           : Boolean(parsed.isLifetime)
             ? 'Vĩnh viễn'
-            : 'Gói theo giờ',
+            : typeof parsed.durationDays === 'number' && Number.isFinite(parsed.durationDays) && parsed.durationDays > 0
+              ? `Gói ${Math.round(parsed.durationDays)} ngày`
+              : 'Gói theo giờ',
       durationDays:
         typeof parsed.durationDays === 'number' && Number.isFinite(parsed.durationDays)
           ? Math.max(0, Math.round(parsed.durationDays))
