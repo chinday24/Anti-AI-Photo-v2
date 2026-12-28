@@ -1,0 +1,5 @@
+face_detection_yunet_2023mar.onnx
+  YuNet, from OpenCV Zoo (MIT licence). Input height/width made dynamic.
+face_verify_blazeface.onnx
+  MediaPipe BlazeFace short range (Apache-2.0), converted from
+  public/mediapipe/blaze_face_short_range.tflite with tf2onnx.

@@ -45,9 +45,15 @@ try {
     page.webSocketDebuggerUrl,
     `(async () => {
       const model = await fetch('/mediapipe/face_landmarker.task');
+      const yunet = await fetch('/models/face_detection_yunet_2023mar.onnx');
+      const verify = await fetch('/models/face_verify_blazeface.onnx');
+      const system = await window.antiAiDesktop.getSystemInfo();
       const person = await fetch('/mediapipe/selfie_multiclass_256x256.tflite');
       const lama = await fetch('models/lama_int4_int8_r4.onnx');
       return {
+        yunetBytes: (await yunet.arrayBuffer()).byteLength,
+        verifyBytes: (await verify.arrayBuffer()).byteLength,
+        threads: system.threads,
         personBytes: (await person.arrayBuffer()).byteLength,
         lamaBytes: (await lama.arrayBuffer()).byteLength,
         ui: document.querySelector('#root')?.children.length > 0,
@@ -59,6 +65,9 @@ try {
   console.log('[smoke-test]', result);
   if (!result?.ui) throw new Error('The UI did not render');
   if (!result.modelOk || result.modelBytes < 3_000_000) throw new Error('Face Mesh model is missing');
+  if (result.yunetBytes < 200_000) throw new Error('Face detection (YuNet) model is missing');
+  if (result.verifyBytes < 400_000) throw new Error('Face verification model is missing');
+  if (!(result.threads > 0)) throw new Error('System info is unavailable');
   if (result.personBytes < 14_000_000) throw new Error('Person segmentation model is missing');
   if (result.lamaBytes < 30_000_000) throw new Error('LaMa (Xoá bằng AI) model is missing');
   if (!readdirSync('dist/assets').some((f) => /^ort-wasm.*\.wasm$/.test(f))) {

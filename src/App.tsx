@@ -557,15 +557,15 @@ export default function App() {
     try {
       const saved = localStorage.getItem(STORAGE_DRIVE_ORG_KEY);
       if (saved) {
-        const parsed = JSON.parse(saved) as { concurrency?: number };
-        if (parsed.concurrency && [2, 4, 6, 8].includes(parsed.concurrency)) {
-          return parsed.concurrency;
+        const parsed = JSON.parse(saved) as { speed?: number };
+        if (parsed.speed && [2, 4, 6, 8, 12, 16, 24, 32].includes(parsed.speed)) {
+          return parsed.speed;
         }
       }
     } catch {
       // ignore
     }
-    return 4;
+    return 0; // Auto
   });
   const [folderLinkInput, setFolderLinkInput] = useState('');
   const [folderLinkBusy, setFolderLinkBusy] = useState(false);
@@ -1177,7 +1177,7 @@ export default function App() {
         JSON.stringify({
           rootName: driveRootName,
           groupByMonth,
-          concurrency: uploadConcurrency,
+          speed: uploadConcurrency,
         })
       );
     } catch {
@@ -1433,7 +1433,7 @@ export default function App() {
             ? `Đã nạp nhanh ${added.length} ảnh từ ${subCount} thư mục con (giữ nguyên cấu trúc)!`
             : added.length === 1
               ? `Đã nạp ${added[0].code} và áp dụng Watermark + Anti-AI!`
-              : `Đã nạp nhanh ${added.length} ảnh sẵn sàng xử lý ${uploadConcurrency} luồng song song!`,
+              : `Đã nạp nhanh ${added.length} ảnh sẵn sàng xử lý ${uploadConcurrency || 'Auto'} luồng song song!`,
           'success'
         );
       }
@@ -2168,7 +2168,7 @@ export default function App() {
         watermark: driveRunRef.current?.watermark ?? watermark,
         protection: job.options.protection,
         lockViewerDownload: job.options.lockViewerDownload ?? true,
-        concurrency: uploadConcurrency,
+        concurrency: uploadConcurrency || 4,
         preserveOriginalNames: job.options.preserveOriginalName,
         skipWatermark: job.options.skipWatermark,
         abortSignal: controller.signal,
@@ -2277,7 +2277,7 @@ export default function App() {
         protection,
         sharePublic,
         lockViewerDownload,
-        concurrency: uploadConcurrency,
+        concurrency: uploadConcurrency || 4,
         preserveOriginalNames: preserveDriveNames,
         skipWatermark: !exportIncludeWatermark,
         abortSignal: controller.signal,

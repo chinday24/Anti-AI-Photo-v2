@@ -608,6 +608,9 @@ ipcMain.handle('desktop:write-local-image', async (_event, payload) => {
       await fs.promises.mkdir(dir, { recursive: true });
     }
     const buffer = Buffer.from(bytes);
+    if (buffer.length === 0) {
+      return { ok: false, error: 'Ảnh xuất bị rỗng, giữ nguyên file cũ.' };
+    }
     tmpPath = `${target}.antiai_tmp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     await fs.promises.writeFile(tmpPath, buffer);
     let lastRenameErr = null;
@@ -640,6 +643,16 @@ ipcMain.handle('desktop:write-local-image', async (_event, payload) => {
       error: err instanceof Error ? err.message : 'Không thể ghi file ảnh.',
     };
   }
+});
+
+ipcMain.handle('desktop:get-system-info', () => {
+  const cpus = os.cpus() || [];
+  return {
+    threads: cpus.length || 4,
+    totalMemGB: os.totalmem() / 1024 ** 3,
+    freeMemGB: os.freemem() / 1024 ** 3,
+    cpuModel: cpus[0] ? String(cpus[0].model).trim() : '',
+  };
 });
 
 ipcMain.handle('desktop:open-local-folder', async (_event, rootDir) => {

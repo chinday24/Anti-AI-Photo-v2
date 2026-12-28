@@ -1,3 +1,4 @@
+import { loadAppFonts } from './utils/fonts';
 import {createRoot} from 'react-dom/client';
 import App from './App.tsx';
 import './index.css';
@@ -8,3 +9,5 @@ import { initSettingsPersistence } from './services/settingsPersist';
 initSettingsPersistence();
 
 createRoot(document.getElementById('root')!).render(<App />);
+
+void loadAppFonts();

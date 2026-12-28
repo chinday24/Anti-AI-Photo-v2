@@ -15,6 +15,7 @@ const desktopApi = {
     ipcRenderer.invoke('desktop:read-local-file', { rootDir, relativePath }),
   writeLocalImage: (payload) => ipcRenderer.invoke('desktop:write-local-image', payload),
   openLocalFolder: (rootDir) => ipcRenderer.invoke('desktop:open-local-folder', rootDir),
+  getSystemInfo: () => ipcRenderer.invoke('desktop:get-system-info'),
   getMachineIdentity: () => ipcRenderer.invoke('desktop:get-machine-id'),
   loadSettingsSync: () => ipcRenderer.sendSync('desktop:settings-load-sync'),
   saveSettings: (payload) => ipcRenderer.send('desktop:settings-save', payload),

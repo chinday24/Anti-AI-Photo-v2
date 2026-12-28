@@ -15,6 +15,10 @@ import { attachLipMasks } from '../services/faceMeshLips';
 import { getPersonMask } from '../services/personSegmenter';
 import { editHasAiStrokes, ensureAiPatch } from '../services/lamaInpainter';
 import { renderEditedToCanvas } from './photoEditEngine';
+import { createCanvas } from './canvas';
+import { loadAppFonts } from './fonts';
+import { canRenderInWorker, renderInWorker } from '../services/renderPool';
+import type { StageTimings } from './concurrency';
 import { getEditedOutputDimensions, hasActivePhotoEdit } from './photoEditLogic';
 
 export const WATERMARK_FONT_OPTIONS: Array<{
@@ -62,11 +66,11 @@ const exportCanvasPool: HTMLCanvasElement[] = [];
 const microDotPatternCache = new Map<string, HTMLCanvasElement>();
 
 function acquireExportCanvas(): HTMLCanvasElement {
-  return exportCanvasPool.pop() ?? document.createElement('canvas');
+  return exportCanvasPool.pop() ?? createCanvas();
 }
 
 function releaseExportCanvas(canvas: HTMLCanvasElement): void {
-  if (exportCanvasPool.length < 10) {
+  if (exportCanvasPool.length < 3) {
     exportCanvasPool.push(canvas);
   } else {
     canvas.width = 0;
@@ -77,6 +81,7 @@ function releaseExportCanvas(canvas: HTMLCanvasElement): void {
 export function clearImageCaches(): void {
   staticImageCache.clear();
   microDotPatternCache.clear();
+  clearStampLayers();
   while (exportCanvasPool.length > 0) {
     const c = exportCanvasPool.pop()!;
     c.width = 0;
@@ -119,64 +124,50 @@ export function loadImage(src: string): Promise<HTMLImageElement> {
   });
 }
 
-async function loadDrawableImage(
-  src: string,
-  targetFn: (natW: number, natH: number) => {
-    width: number;
-    height: number;
-    crop: boolean;
-  }
-): Promise<{
+/** Decode the photo once at full size; the only resize happens when it is drawn. */
+async function loadDrawableImage(src: string): Promise<{
   source: HTMLImageElement | ImageBitmap;
   width: number;
   height: number;
   close: () => void;
 }> {
-  if (isEphemeralLocalSrc(src) && typeof createImageBitmap === 'function') {
+  if ((typeof document === 'undefined' || isEphemeralLocalSrc(src)) && typeof createImageBitmap === 'function') {
     try {
       const res = await fetch(src);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const rawBlob = await res.blob();
-      const firstBitmap = await createImageBitmap(rawBlob);
-      const natW = firstBitmap.width;
-      const natH = firstBitmap.height;
-      const target = targetFn(natW, natH);
-      if (
-        !target.crop &&
-        target.width < natW &&
-        target.height < natH
-      ) {
-        firstBitmap.close();
-        const scaled = await createImageBitmap(rawBlob, {
-          resizeWidth: target.width,
-          resizeHeight: target.height,
-          resizeQuality: 'medium',
-        });
-        return {
-          source: scaled,
-          width: scaled.width,
-          height: scaled.height,
-          close: () => scaled.close(),
-        };
-      }
-      return {
-        source: firstBitmap,
-        width: natW,
-        height: natH,
-        close: () => firstBitmap.close(),
-      };
-    } catch {
+      const bitmap = await createImageBitmap(await res.blob());
+      return { source: bitmap, width: bitmap.width, height: bitmap.height, close: () => bitmap.close() };
+    } catch (err) {
+      if (typeof document === 'undefined') throw err;
       // Fall back to standard Image element
     }
   }
-
   const img = await loadImage(src);
-  return {
-    source: img,
-    width: img.naturalWidth,
-    height: img.naturalHeight,
-    close: () => {},
-  };
+  return { source: img, width: img.naturalWidth, height: img.naturalHeight, close: () => {} };
+}
+
+async function loadLogo(
+  src: string
+): Promise<{ source: CanvasImageSource; naturalWidth: number; naturalHeight: number } | null> {
+  if (typeof document === 'undefined') {
+    // A logo that cannot be decoded here (e.g. SVG) must fail loudly: the page renders it instead
+    const bitmap = await createImageBitmap(await (await fetch(src)).blob());
+    return { source: bitmap, naturalWidth: bitmap.width, naturalHeight: bitmap.height };
+  }
+  const img = await loadImage(src).catch(() => null);
+  return img ? { source: img, naturalWidth: img.naturalWidth, naturalHeight: img.naturalHeight } : null;
+}
+
+// Watermark text/logo layer, reused while the settings and output size are the same
+const stampLayers = new Map<string, HTMLCanvasElement>();
+const STAMP_LAYER_MAX = 2; // portrait + landscape
+
+function clearStampLayers(): void {
+  for (const c of stampLayers.values()) {
+    c.width = 0;
+    c.height = 0;
+  }
+  stampLayers.clear();
 }
 
 function getMicroDotTile(
@@ -188,7 +179,7 @@ function getMicroDotTile(
   const existing = microDotPatternCache.get(key);
   if (existing) return existing;
 
-  const tile = document.createElement('canvas');
+  const tile = createCanvas();
   const size = dotStep * 2;
   tile.width = size;
   tile.height = size;
@@ -386,8 +377,8 @@ export interface RenderOptions {
   skipWatermark?: boolean; // used for Before side of comparison slider
   detectedFaces?: DetectedFaceZone[]; // optional pre-detected raw face zones
   photoEdit?: PhotoEditConfig; // non-destructive crop/color/retouch recipe
-  /** Batch export: single-pass face detection (no extra tiles / rotations / Face Mesh). */
-  fastFaces?: boolean;
+  /** Filled with per-stage durations (ms) for the batch speed report. */
+  timings?: StageTimings;
 }
 
 /**
@@ -428,11 +419,15 @@ export async function renderProtectedCanvas(
   detectedFaces?: DetectedFaceZone[];
 }> {
   const hasEdit = Boolean(options.photoEdit && hasActivePhotoEdit(options.photoEdit));
-  const rawDrawable = await loadDrawableImage(photoSrc, (natW, natH) =>
-    hasEdit
-      ? { width: natW, height: natH, crop: false }
-      : computeResizeDimensions(natW, natH, options.protection, options.targetMaxEdge)
-  );
+  let mark = performance.now();
+  const lap = (stage: keyof StageTimings) => {
+    const now = performance.now();
+    if (options.timings) options.timings[stage] = (options.timings[stage] ?? 0) + now - mark;
+    mark = now;
+  };
+  await loadAppFonts();
+  const rawDrawable = await loadDrawableImage(photoSrc);
+  lap('decode');
   let editedCanvas: HTMLCanvasElement | null = null;
   try {
     let baseSource: CanvasImageSource = rawDrawable.source;
@@ -452,8 +447,7 @@ export async function renderProtectedCanvas(
           photoSrc,
           rawDrawable.source,
           rawDrawable.width,
-          rawDrawable.height,
-          { fast: options.fastFaces }
+          rawDrawable.height
         ).catch(() => undefined);
       }
       // Face Mesh lip mask (cached; silently skipped if the model is unavailable)
@@ -510,7 +504,7 @@ export async function renderProtectedCanvas(
       options.watermark.logoDataUrl &&
       (options.watermark.contentMode === 'logo' ||
         options.watermark.contentMode === 'both')
-        ? await loadImage(options.watermark.logoDataUrl).catch(() => null)
+        ? await loadLogo(options.watermark.logoDataUrl)
         : null;
 
     const { width: imgW, height: imgH, crop } = editAtFinalSize
@@ -598,6 +592,7 @@ export async function renderProtectedCanvas(
     } else {
       ctx.drawImage(drawable.source, borderPad, borderPad, imgW, imgH);
     }
+    lap('draw');
 
     if (options.skipWatermark) {
       return { width: outW, height: outH };
@@ -620,7 +615,7 @@ export async function renderProtectedCanvas(
           drawable.source,
           drawable.width,
           drawable.height,
-          { boostGroup: (options.watermark.avoidFaceMaxPeople ?? 2) > 2, fast: options.fastFaces }
+          { boostGroup: (options.watermark.avoidFaceMaxPeople ?? 2) > 2 }
         ));
       const mapped: DetectedFaceZone[] = cropRect
         ? rawFaces
@@ -643,6 +638,7 @@ export async function renderProtectedCanvas(
             })
             .filter((z): z is DetectedFaceZone => z !== null)
         : rawFaces;
+      lap('detect');
       activeFaceZones = expandAndFilterFaceZones(
         mapped,
         options.watermark.avoidFaceMaxPeople ?? 2,
@@ -825,6 +821,8 @@ export async function renderProtectedCanvas(
     }
     ctx.restore();
   }
+
+  lap('antiAi');
 
   // Helper that paints visible grid + diagonal watermark onto any target context
   const paintOverlayOnContext = (
@@ -1050,7 +1048,7 @@ export async function renderProtectedCanvas(
     if (showLogo && logoImg) {
       targetCtx.save();
       targetCtx.globalAlpha = opacityValue;
-      targetCtx.drawImage(logoImg, -activeLogoW / 2, curY, activeLogoW, activeLogoH);
+      targetCtx.drawImage(logoImg.source, -activeLogoW / 2, curY, activeLogoW, activeLogoH);
       targetCtx.restore();
       curY += activeLogoH + (showText ? fontSize * 0.28 : 0);
     }
@@ -1130,6 +1128,24 @@ export async function renderProtectedCanvas(
     }
   };
 
+  const layerKey = JSON.stringify([wm, prot, imgW, imgH]);
+  const stampLayer = (): HTMLCanvasElement => {
+    let layer = stampLayers.get(layerKey);
+    if (!layer) {
+      if (stampLayers.size >= STAMP_LAYER_MAX) {
+        const oldest = stampLayers.keys().next().value!;
+        const c = stampLayers.get(oldest)!;
+        c.width = 0;
+        c.height = 0;
+        stampLayers.delete(oldest);
+      }
+      layer = createCanvas(imgW, imgH);
+      drawStampsOnto(layer.getContext('2d')!, 0, 0);
+      stampLayers.set(layerKey, layer);
+    }
+    return layer;
+  };
+
   if (wm.avoidFaceEnabled && (showText || showLogo)) {
     const manualZone: DetectedFaceZone = {
       x: Math.max(0, Math.min(1, wm.avoidFaceX ?? 0.5)),
@@ -1153,7 +1169,7 @@ export async function renderProtectedCanvas(
         const oCtx = overlayCanvas.getContext('2d');
         if (oCtx) {
           oCtx.clearRect(0, 0, imgW, imgH);
-          drawStampsOnto(oCtx, 0, 0);
+          oCtx.drawImage(stampLayer(), 0, 0);
 
           const userStrength = Math.max(0.2, Math.min(1, wm.avoidFaceClearStrength ?? 0.96));
           // Core is cleared (almost) fully so no faint watermark remains on the face itself
@@ -1170,8 +1186,9 @@ export async function renderProtectedCanvas(
             const cx = Math.max(0, Math.min(1, zone.x)) * imgW;
             const cy = Math.max(0, Math.min(1, zone.y)) * imgH;
             // Extra 10% so the cutout fully covers the face edge, hairline and chin
-            const rx = Math.max(12, Math.max(0.04, Math.min(0.48, zone.rx)) * imgW * 1.2);
-            const ry = Math.max(12, Math.max(0.04, Math.min(0.48, zone.ry)) * imgH * 1.2);
+            // Small floors only: distant faces must not get oversized holes
+            const rx = Math.max(12, Math.min(0.48, zone.rx) * imgW * 1.2);
+            const ry = Math.max(12, Math.min(0.48, zone.ry) * imgH * 1.2);
 
             oCtx.save();
             oCtx.translate(cx, cy);
@@ -1201,10 +1218,10 @@ export async function renderProtectedCanvas(
         releaseExportCanvas(overlayCanvas);
       }
     } else {
-      drawStampsOnto(ctx, borderPad, borderPad);
+      ctx.drawImage(stampLayer(), borderPad, borderPad);
     }
   } else {
-    drawStampsOnto(ctx, borderPad, borderPad);
+    ctx.drawImage(stampLayer(), borderPad, borderPad);
   }
 
   // 2. Subtle inner copyright line in the bottom-left corner (when proof border is off)
@@ -1292,6 +1309,7 @@ export async function renderProtectedCanvas(
     ctx.restore();
   }
 
+    lap('watermark');
     return { width: outW, height: outH, detectedFaces: activeFaceZones };
   } finally {
     if (editedCanvas) releaseExportCanvas(editedCanvas);
@@ -1317,47 +1335,69 @@ export function inferFormatFromFileName(fileName: string): ExportFormat {
   return 'image/jpeg';
 }
 
+// Page-thread renders (edited photos, or no worker support) are memory hungry: cap them
+let pageRenders = 0;
+const pageWaiters: Array<() => void> = [];
+
+export function getExportEncoding(protection: ProtectionConfig, overrideFormat?: ExportFormat) {
+  const format: ExportFormat = overrideFormat ?? protection.format;
+  const quality =
+    format === 'image/png'
+      ? undefined
+      : protection.compressEnabled === false
+        ? 0.95
+        : protection.quality;
+  const ext = format === 'image/webp' ? 'webp' : format === 'image/png' ? 'png' : 'jpg';
+  return { format, quality, ext };
+}
+
 export async function exportPhotoBlob(
   photo: PhotoItem,
   watermark: WatermarkConfig,
   protection: ProtectionConfig,
-  options?: { overrideFormat?: ExportFormat; skipWatermark?: boolean; fastFaces?: boolean }
+  options?: { overrideFormat?: ExportFormat; skipWatermark?: boolean; timings?: StageTimings }
 ): Promise<{ blob: Blob; width: number; height: number; ext: string }> {
+  const { format, quality, ext } = getExportEncoding(protection, options?.overrideFormat);
+  const render: RenderOptions = {
+    watermark,
+    protection,
+    photoCode: getOriginalPhotoCode(photo.name, photo.code),
+    photoEdit: photo.edit,
+    skipWatermark: options?.skipWatermark,
+  };
+
+  if (canRenderInWorker(render)) {
+    try {
+      const done = await renderInWorker(photo.src, render, format, quality);
+      if (options?.timings) Object.assign(options.timings, done.timings);
+      return { blob: done.blob, width: done.width, height: done.height, ext };
+    } catch (err) {
+      console.warn('Worker render failed, rendering on the page instead:', photo.name, err);
+    }
+  }
+
+  while (pageRenders >= 3) await new Promise<void>((r) => pageWaiters.push(r));
+  pageRenders += 1;
   const canvas = acquireExportCanvas();
   try {
     const { width, height } = await renderProtectedCanvas(canvas, photo.src, {
-      watermark,
-      protection,
-      photoCode: getOriginalPhotoCode(photo.name, photo.code),
-      photoEdit: photo.edit,
-      skipWatermark: options?.skipWatermark,
-      fastFaces: options?.fastFaces,
+      ...render,
+      timings: options?.timings,
     });
-
-    const format: ExportFormat = options?.overrideFormat ?? protection.format;
-    const quality =
-      format === 'image/png'
-        ? undefined
-        : protection.compressEnabled === false
-          ? 0.95
-          : protection.quality;
-
+    const started = performance.now();
     const blob = await new Promise<Blob>((resolve, reject) => {
       canvas.toBlob(
-        (b) => {
-          if (b) resolve(b);
-          else reject(new Error('Không thể xuất ảnh từ canvas'));
-        },
+        (b) => (b ? resolve(b) : reject(new Error('Không thể xuất ảnh từ canvas'))),
         format,
         quality
       );
     });
-
-    const ext =
-      format === 'image/webp' ? 'webp' : format === 'image/png' ? 'png' : 'jpg';
+    if (options?.timings) options.timings.encode = performance.now() - started;
     return { blob, width, height, ext };
   } finally {
     releaseExportCanvas(canvas);
+    pageRenders -= 1;
+    pageWaiters.shift()?.();
   }
 }
 

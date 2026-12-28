@@ -961,7 +961,7 @@ export function ExportView({
                 <div className="flex items-center justify-between text-xs">
                   <span className="text-[#A1A1AA]">Tốc độ tải lên song song</span>
                   <span className="font-mono text-[#E5A93B] font-medium tabular-nums">
-                    {Math.min(6, uploadConcurrency)} luồng
+                    {Math.min(6, uploadConcurrency || 4)} luồng
                   </span>
                 </div>
                 <div className="grid grid-cols-3 gap-1.5">
@@ -976,7 +976,7 @@ export function ExportView({
                       disabled={isBusy}
                       onClick={() => onChangeUploadConcurrency(opt.value)}
                       className={`py-2 px-2 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer disabled:opacity-50 ${
-                        Math.min(6, uploadConcurrency) === opt.value
+                        Math.min(6, uploadConcurrency || 4) === opt.value
                           ? 'bg-[#E5A93B]/20 border-[#E5A93B]/70 text-[#F5E6C4]'
                           : 'bg-[#0D0D10] border-white/[0.08] text-[#A1A1AA] hover:text-[#F4F3EF] hover:border-white/[0.16]'
                       }`}

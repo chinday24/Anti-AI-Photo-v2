@@ -33,6 +33,12 @@ interface AntiAiDesktopBridge {
     noReplace?: boolean;
   }) => Promise<{ ok: boolean; writtenPath?: string; skipped?: boolean; error?: string }>;
   openLocalFolder?: (rootDir: string) => Promise<boolean>;
+  getSystemInfo?: () => Promise<{
+    threads: number;
+    totalMemGB: number;
+    freeMemGB: number;
+    cpuModel?: string;
+  }>;
   getMachineIdentity?: () => Promise<MachineIdentity>;
   loadSettingsSync?: () => Record<string, string>;
   saveSettings?: (payload: Record<string, string>) => void;

@@ -1,56 +1,85 @@
-import { FaceDetector, FilesetResolver } from '@mediapipe/tasks-vision';
+import type { InferenceSession, Tensor } from 'onnxruntime-web';
 import type { DetectedFacePoint, DetectedFaceZone } from '../types/studio';
-import { zoneFromMesh } from '../utils/faceMeshZone';
-import { meshCandidates } from './faceMeshLips';
+import { createCanvas } from '../utils/canvas';
+import {
+  decodeYunet,
+  acceptFace,
+  hasFaceLayout,
+  rollAngle,
+  median,
+  mergeCandidates,
+  sameFace,
+  toFaceZone,
+  YUNET_SIZE,
+  type RawFace,
+} from '../utils/faceGeometry';
 
-const WASM_BASE_PATH = '/mediapipe/wasm';
-const MODEL_ASSET_PATH = '/mediapipe/blaze_face_short_range.tflite';
-const DETECT_MAX_EDGE = 512; // Higher res keeps secondary, tilted & distant wedding faces sharp
-const TILE_DETECT_EDGE = 384;
-const MIN_CONFIDENCE = 0.32;
-const EXTRA_PASS_CONFIDENCE = 0.5; // zoomed / rotated passes must be surer, to avoid false faces
+/**
+ * Offline face detection with two models shipped with the app:
+ * YuNet (MIT, OpenCV Zoo) finds candidates, BlazeFace (Apache-2.0, MediaPipe,
+ * converted to ONNX) gives a second opinion on each zoomed candidate.
+ * The same code runs for the preview (page) and the batch export (workers).
+ * Rejected candidates never come back.
+ */
+const MODEL_PATH = 'models/face_detection_yunet_2023mar.onnx';
+const VERIFIER_PATH = 'models/face_verify_blazeface.onnx';
+const VERIFIER_SIZE = 128;
+const VERIFIER_CROPS = [1.6, 2.0, 2.8];
+const CANDIDATE_SCORE = 0.35; // worth a closer look
+const VERIFY_CROPS = [2.0, 2.8, 4.0]; // crop side, in face sizes
+const VERIFY_INPUT = 320; // model input for the zoomed checks (4x cheaper than 640)
+const MAX_CANDIDATES = 24;
 const CACHE_MAX_ENTRIES = 2000;
-const UNCONFIRMED_MIN_SCORE = 0.65; // kept even if Face Mesh cannot confirm it (profile, tiny)
-const MAX_TILT_RAD = 0.65; // ~37 deg safety clamp
-
-interface NativeFaceDetectorLike {
-  detect: (
-    image: CanvasImageSource
-  ) => Promise<
-    Array<{ boundingBox: { x: number; y: number; width: number; height: number } }>
-  >;
-}
 
 export interface DetectFacesOptions {
-  /** Also run 2x2 overlapping tile scan to catch small/distant faces in group shots */
+  /** Also scan 2x2 overlapping tiles to catch small/distant faces in group shots */
   boostGroup?: boolean;
-  /**
-   * Batch export speed mode (the v2.0 behaviour): full frame first, tiles only for
-   * groups or when nothing was found, no 3x3 / rotated passes and no Face Mesh check.
-   * A precise result already cached (e.g. from the preview) is still reused.
-   */
-  fast?: boolean;
 }
 
-let detectorInstance: FaceDetector | null = null;
-let detectorInitPromise: Promise<FaceDetector | null> | null = null;
-let nativeDetectorInstance: NativeFaceDetectorLike | null | undefined;
-let detectQueue: Promise<unknown> = Promise.resolve();
-let scratchCanvas: HTMLCanvasElement | null = null;
-let scratchCtx: CanvasRenderingContext2D | null = null;
+type Ort = typeof import('onnxruntime-web');
 
-// Stores raw unpadded normalized face zones sorted by prominence descending
+let sessionPromise: Promise<{
+  ort: Ort;
+  session: InferenceSession;
+  verifier: InferenceSession;
+}> | null = null;
+let baseUrl: string | null = null;
+let queue: Promise<unknown> = Promise.resolve();
+let scratch: HTMLCanvasElement | null = null;
+let verifyCanvas: HTMLCanvasElement | null = null;
+
 const rawFaceCache = new Map<string, DetectedFaceZone[]>();
 
-function cacheSet(key: string, value: DetectedFaceZone[]): void {
-  if (rawFaceCache.has(key)) {
-    rawFaceCache.delete(key);
+/** Workers cannot resolve app-relative paths on their own. */
+export function setFaceModelBaseUrl(url: string): void {
+  baseUrl = url;
+}
+
+function loadSession() {
+  if (!sessionPromise) {
+    sessionPromise = (async () => {
+      // Same build as the AI eraser, so no extra wasm is added to the installer
+      const ort = (await import('onnxruntime-web/webgpu')) as unknown as Ort;
+      ort.env.logLevel = 'error';
+      ort.env.wasm.numThreads = 1; // parallelism comes from the render workers
+      const create = async (path: string) => {
+        const res = await fetch(new URL(path, baseUrl ?? document.baseURI).href);
+        if (!res.ok) throw new Error(`Không tải được model nhận diện khuôn mặt (HTTP ${res.status})`);
+        return ort.InferenceSession.create(new Uint8Array(await res.arrayBuffer()), {
+          executionProviders: ['wasm'],
+        });
+      };
+      return { ort, session: await create(MODEL_PATH), verifier: await create(VERIFIER_PATH) };
+    })();
+    sessionPromise.catch(() => {
+      sessionPromise = null;
+    });
   }
-  rawFaceCache.set(key, value);
-  if (rawFaceCache.size > CACHE_MAX_ENTRIES) {
-    const oldestKey = rawFaceCache.keys().next().value;
-    if (oldestKey !== undefined) rawFaceCache.delete(oldestKey);
-  }
+  return sessionPromise;
+}
+
+export function warmupFaceDetector(): void {
+  void loadSession().catch(() => undefined);
 }
 
 export function getCachedDetectedFaces(srcKey: string): DetectedFaceZone[] | null {
@@ -63,431 +92,204 @@ export function getCachedDetectedFaces(srcKey: string): DetectedFaceZone[] | nul
 
 /** Forget the detected faces of a photo that was removed. */
 export function releaseFaceDetection(srcKey: string): void {
-  rawFaceCache.delete(srcKey);
-  rawFaceCache.delete(`${srcKey}#grp`);
+  for (const key of [...rawFaceCache.keys()]) {
+    if (key === srcKey || key.startsWith(`${srcKey}#`)) rawFaceCache.delete(key);
+  }
 }
 
 export function clearFaceDetectionCache(): void {
   rawFaceCache.clear();
 }
 
-function getScratchCanvas(w: number, h: number): {
-  canvas: HTMLCanvasElement;
-  ctx: CanvasRenderingContext2D | null;
-} {
-  if (!scratchCanvas) {
-    scratchCanvas = document.createElement('canvas');
-  }
-  if (scratchCanvas.width !== w) scratchCanvas.width = w;
-  if (scratchCanvas.height !== h) scratchCanvas.height = h;
-  if (!scratchCtx) {
-    scratchCtx = scratchCanvas.getContext('2d', { willReadFrequently: false });
-  }
-  return { canvas: scratchCanvas, ctx: scratchCtx };
+interface Region {
+  sx: number;
+  sy: number;
+  sw: number;
+  sh: number;
+  /** Square model input, a multiple of 32; the region is fitted inside it */
+  size: number;
+  turn?: 0 | 90 | 180 | 270;
+  filter?: string;
 }
 
-async function initMediaPipeDetector(): Promise<FaceDetector | null> {
-  if (detectorInstance) return detectorInstance;
-  if (detectorInitPromise) return detectorInitPromise;
-
-  detectorInitPromise = (async () => {
-    try {
-      const vision = await FilesetResolver.forVisionTasks(WASM_BASE_PATH);
-      try {
-        detectorInstance = await FaceDetector.createFromOptions(vision, {
-          baseOptions: {
-            modelAssetPath: MODEL_ASSET_PATH,
-            delegate: 'GPU',
-          },
-          runningMode: 'IMAGE',
-          minDetectionConfidence: MIN_CONFIDENCE,
-          minSuppressionThreshold: 0.28,
-        });
-        return detectorInstance;
-      } catch {
-        detectorInstance = await FaceDetector.createFromOptions(vision, {
-          baseOptions: {
-            modelAssetPath: MODEL_ASSET_PATH,
-            delegate: 'CPU',
-          },
-          runningMode: 'IMAGE',
-          minDetectionConfidence: MIN_CONFIDENCE,
-          minSuppressionThreshold: 0.28,
-        });
-        return detectorInstance;
-      }
-    } catch (err) {
-      console.warn('MediaPipe FaceDetector unavailable, falling back:', err);
-      detectorInitPromise = null;
-      return null;
-    }
-  })();
-
-  return detectorInitPromise;
-}
-
-function getNativeDetector(): NativeFaceDetectorLike | null {
-  if (nativeDetectorInstance !== undefined) return nativeDetectorInstance;
-  if (typeof window === 'undefined') {
-    nativeDetectorInstance = null;
-    return null;
-  }
-  const Ctor = (
-    window as unknown as {
-      FaceDetector?: new (opts?: {
-        fastMode?: boolean;
-        maxDetectedFaces?: number;
-      }) => NativeFaceDetectorLike;
-    }
-  ).FaceDetector;
-  if (typeof Ctor !== 'function') {
-    nativeDetectorInstance = null;
-    return null;
-  }
-  try {
-    nativeDetectorInstance = new Ctor({ fastMode: true, maxDetectedFaces: 12 });
-  } catch {
-    nativeDetectorInstance = null;
-  }
-  return nativeDetectorInstance;
-}
-
-export function warmupFaceDetector(): void {
-  void initMediaPipeDetector();
-}
-
-function clamp01(v: number): number {
-  return Math.max(0, Math.min(1, v));
-}
-
-function buildAnatomicalFaceZone(
-  bx: number,
-  by: number,
-  bw: number,
-  bh: number,
-  score: number,
-  kps: {
-    rightEye?: DetectedFacePoint;
-    leftEye?: DetectedFacePoint;
-    nose?: DetectedFacePoint;
-    mouth?: DetectedFacePoint;
-  }
-): DetectedFaceZone | null {
-  if (bw <= 0 || bh <= 0) return null;
-  // Reject extreme aspect ratios (false positives on textures/fabric)
-  const aspect = bw / bh;
-  if (aspect < 0.42 || aspect > 2.25) return null;
-
-  let cx = bx + bw * 0.5;
-  // Shift slightly up to cover forehead/hairline along with eyes & chin
-  let cy = by + bh * 0.46;
-  let rx = bw * 0.52;
-  let ry = bh * 0.62;
-  let tiltRad: number | undefined;
-
-  if (kps.rightEye && kps.leftEye) {
-    const dx = kps.leftEye.x - kps.rightEye.x;
-    const dy = kps.leftEye.y - kps.rightEye.y;
-    const eyeDist = Math.hypot(dx, dy);
-    if (eyeDist > 0.015) {
-      let angle = Math.atan2(dy, dx);
-      if (Math.abs(angle) > Math.PI / 2) {
-        angle = angle > 0 ? angle - Math.PI : angle + Math.PI;
-      }
-      if (Math.abs(angle) > 0.04) {
-        tiltRad = Math.max(-MAX_TILT_RAD, Math.min(MAX_TILT_RAD, angle));
-      }
-      const eyeMidX = (kps.leftEye.x + kps.rightEye.x) * 0.5;
-      const eyeMidY = (kps.leftEye.y + kps.rightEye.y) * 0.5;
-      if (kps.mouth) {
-        const faceMidX = eyeMidX * 0.52 + kps.mouth.x * 0.48;
-        const faceMidY = eyeMidY * 0.56 + kps.mouth.y * 0.44;
-        // Blend anatomical midpoint with bounding box center for rock-solid coverage
-        cx = cx * 0.45 + faceMidX * 0.55;
-        cy = cy * 0.45 + faceMidY * 0.55;
-        const eyeMouthDist = Math.hypot(kps.mouth.x - eyeMidX, kps.mouth.y - eyeMidY);
-        rx = Math.max(rx, eyeDist * 1.18);
-        ry = Math.max(ry, eyeMouthDist * 1.68);
-      } else {
-        rx = Math.max(rx, eyeDist * 1.15);
-      }
-    }
-  }
-
-  if (rx < 0.02 || ry < 0.022) return null;
-
-  return {
-    x: clamp01(cx),
-    y: clamp01(cy),
-    rx: Math.max(0.032, Math.min(0.46, rx)),
-    ry: Math.max(0.036, Math.min(0.46, ry)),
-    score,
-    rightEye: kps.rightEye,
-    leftEye: kps.leftEye,
-    nose: kps.nose,
-    mouth: kps.mouth,
-    tiltRad,
-  };
-}
-
-function zoneIoU(a: DetectedFaceZone, b: DetectedFaceZone): number {
-  const ax1 = a.x - a.rx;
-  const ax2 = a.x + a.rx;
-  const ay1 = a.y - a.ry;
-  const ay2 = a.y + a.ry;
-  const bx1 = b.x - b.rx;
-  const bx2 = b.x + b.rx;
-  const by1 = b.y - b.ry;
-  const by2 = b.y + b.ry;
-
-  const ix = Math.max(0, Math.min(ax2, bx2) - Math.max(ax1, bx1));
-  const iy = Math.max(0, Math.min(ay2, by2) - Math.max(ay1, by1));
-  const inter = ix * iy;
-  if (inter <= 0) return 0;
-
-  const areaA = Math.max(1e-6, (ax2 - ax1) * (ay2 - ay1));
-  const areaB = Math.max(1e-6, (bx2 - bx1) * (by2 - by1));
-  return inter / (areaA + areaB - inter);
-}
-
-function zoneCenterContained(inner: DetectedFaceZone, outer: DetectedFaceZone): boolean {
-  const dx = (inner.x - outer.x) / Math.max(0.01, outer.rx);
-  const dy = (inner.y - outer.y) / Math.max(0.01, outer.ry);
-  return dx * dx + dy * dy < 0.72;
-}
-
-function mergeOverlappingFaces(zones: DetectedFaceZone[]): DetectedFaceZone[] {
-  if (zones.length <= 1) return zones;
-
-  // Sort highest confidence first so NMS retains the cleanest detection
-  const sorted = [...zones].sort((a, b) => (b.score ?? 0.5) - (a.score ?? 0.5));
-  const kept: DetectedFaceZone[] = [];
-
-  for (const cand of sorted) {
-    const matchIdx = kept.findIndex(
-      (existing) =>
-        zoneIoU(existing, cand) > 0.34 ||
-        (zoneCenterContained(cand, existing) && Math.min(cand.rx, existing.rx) / Math.max(cand.rx, existing.rx) > 0.45) ||
-        (zoneCenterContained(existing, cand) && Math.min(cand.rx, existing.rx) / Math.max(cand.rx, existing.rx) > 0.45)
-    );
-    if (matchIdx === -1) {
-      kept.push(cand);
-    } else {
-      const existing = kept[matchIdx];
-      // Subtle weighted center/radius fusion keeps multi-pass detections rock-steady
-      const wA = existing.score ?? 0.5;
-      const wB = (cand.score ?? 0.5) * 0.65;
-      const wSum = wA + wB;
-      kept[matchIdx] = {
-        ...existing,
-        x: (existing.x * wA + cand.x * wB) / wSum,
-        y: (existing.y * wA + cand.y * wB) / wSum,
-        rx: Math.max(existing.rx, (existing.rx * wA + cand.rx * wB) / wSum),
-        ry: Math.max(existing.ry, (existing.ry * wA + cand.ry * wB) / wSum),
-        score: Math.max(existing.score ?? 0, cand.score ?? 0),
-        tiltRad: existing.tiltRad ?? cand.tiltRad,
-      };
-    }
-  }
-
-  return kept;
-}
-
-function rankFacesByProminence(zones: DetectedFaceZone[]): DetectedFaceZone[] {
-  return [...zones].sort((a, b) => {
-    const areaA = a.rx * a.ry;
-    const areaB = b.rx * b.ry;
-    const scoreA = areaA * (0.45 + (a.score ?? 0.5));
-    const scoreB = areaB * (0.45 + (b.score ?? 0.5));
-    return scoreB - scoreA;
-  });
-}
-
-function detectOnRegion(
-  mp: FaceDetector,
+/** Run the model on one region of the photo; results are in photo pixels. */
+async function runRegion(
   source: CanvasImageSource,
-  sx: number,
-  sy: number,
-  sw: number,
-  sh: number,
-  fullW: number,
-  fullH: number,
-  targetEdge: number,
-  filter?: string,
-  minScore = MIN_CONFIDENCE
-): DetectedFaceZone[] {
-  const scale = Math.min(1, targetEdge / Math.max(sw, sh));
-  const dw = Math.max(64, Math.round(sw * scale));
-  const dh = Math.max(64, Math.round(sh * scale));
-  const { canvas, ctx } = getScratchCanvas(dw, dh);
-  if (!ctx) return [];
+  region: Region,
+  minScore: number
+): Promise<RawFace[]> {
+  const { ort, session } = await loadSession();
+  const { sx, sy, sw, sh, size, turn = 0, filter } = region;
+  const scale = size / Math.max(sw, sh);
+  const dw = sw * scale;
+  const dh = sh * scale;
 
+  if (!scratch) scratch = createCanvas(size, size);
+  if (scratch.width !== size) scratch.width = scratch.height = size;
+  const ctx = scratch.getContext('2d', { willReadFrequently: true })!;
   ctx.save();
-  ctx.clearRect(0, 0, dw, dh);
-  if (filter) {
-    ctx.filter = filter;
-  }
-  ctx.drawImage(source, sx, sy, sw, sh, 0, 0, dw, dh);
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, size, size);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  if (filter) ctx.filter = filter;
+  ctx.translate(size / 2, size / 2);
+  ctx.rotate((turn * Math.PI) / 180);
+  ctx.drawImage(source, sx, sy, sw, sh, -dw / 2, -dh / 2, dw, dh);
   ctx.restore();
 
-  const out: DetectedFaceZone[] = [];
-  try {
-    const result = mp.detect(canvas);
-    const detections = result.detections || [];
-    for (const d of detections) {
-      const box = d.boundingBox;
-      if (!box || box.width <= 0 || box.height <= 0) continue;
-      const score = d.categories?.[0]?.score ?? 0.5;
-      if (score < minScore) continue;
-
-      const mapPt = (kp?: { x: number; y: number }): DetectedFacePoint | undefined => {
-        if (!kp || !Number.isFinite(kp.x) || !Number.isFinite(kp.y)) return undefined;
-        return {
-          x: clamp01((sx + kp.x * sw) / fullW),
-          y: clamp01((sy + kp.y * sh) / fullH),
-        };
-      };
-
-      const kps = d.keypoints || [];
-      const bx = (sx + (box.originX / dw) * sw) / fullW;
-      const by = (sy + (box.originY / dh) * sh) / fullH;
-      const bw = ((box.width / dw) * sw) / fullW;
-      const bh = ((box.height / dh) * sh) / fullH;
-
-      const zone = buildAnatomicalFaceZone(bx, by, bw, bh, score, {
-        rightEye: mapPt(kps[0]),
-        leftEye: mapPt(kps[1]),
-        nose: mapPt(kps[2]),
-        mouth: mapPt(kps[3]),
-      });
-      if (zone) out.push(zone);
-    }
-  } catch (err) {
-    console.warn('MediaPipe region detect failed:', err);
+  const rgba = ctx.getImageData(0, 0, size, size).data;
+  const n = size * size;
+  const input = new Float32Array(3 * n); // BGR planes, 0..255
+  for (let i = 0; i < n; i++) {
+    input[i] = rgba[i * 4 + 2];
+    input[n + i] = rgba[i * 4 + 1];
+    input[2 * n + i] = rgba[i * 4];
   }
-  return out;
-}
+  const outputs = await session.run({
+    [session.inputNames[0]]: new ort.Tensor('float32', input, [1, 3, size, size]),
+  });
+  const data: Record<string, Float32Array> = {};
+  for (const [name, tensor] of Object.entries(outputs as Record<string, Tensor>)) {
+    data[name] = tensor.data as Float32Array;
+  }
 
-/** Detect on a rotated copy of the photo and map the result back to the original frame. */
-function detectRotated(
-  mp: FaceDetector,
-  source: CanvasImageSource,
-  srcW: number,
-  srcH: number,
-  turn: 90 | 180 | 270
-): DetectedFaceZone[] {
-  const scale = Math.min(1, DETECT_MAX_EDGE / Math.max(srcW, srcH));
-  const w = Math.max(64, Math.round(srcW * scale));
-  const h = Math.max(64, Math.round(srcH * scale));
-  const sideways = turn !== 180;
-  const canvas = document.createElement('canvas');
-  canvas.width = sideways ? h : w;
-  canvas.height = sideways ? w : h;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return [];
-  ctx.translate(canvas.width / 2, canvas.height / 2);
-  ctx.rotate((turn * Math.PI) / 180);
-  ctx.drawImage(source, -w / 2, -h / 2, w, h);
-
-  // Normalized point in the rotated copy -> normalized point in the original
-  const back = (p?: DetectedFacePoint): DetectedFacePoint | undefined => {
-    if (!p) return undefined;
-    if (turn === 90) return { x: p.y, y: 1 - p.x };
-    if (turn === 270) return { x: 1 - p.y, y: p.x };
-    return { x: 1 - p.x, y: 1 - p.y };
+  // Model input pixels -> photo pixels (undo the centring, turn and scale)
+  const rad = (-turn * Math.PI) / 180;
+  const cos = Math.round(Math.cos(rad));
+  const sin = Math.round(Math.sin(rad));
+  const back = (p: DetectedFacePoint): DetectedFacePoint => {
+    const x = p.x - size / 2;
+    const y = p.y - size / 2;
+    return {
+      x: sx + sw / 2 + (x * cos - y * sin) / scale,
+      y: sy + sh / 2 + (x * sin + y * cos) / scale,
+    };
   };
 
-  const cw = canvas.width;
-  const ch = canvas.height;
-  return detectOnRegion(
-    mp, canvas, 0, 0, cw, ch, cw, ch, DETECT_MAX_EDGE, undefined, EXTRA_PASS_CONFIDENCE
-  ).map((z) => ({
-    ...z,
-    ...back({ x: z.x, y: z.y })!,
-    rx: sideways ? z.ry : z.rx,
-    ry: sideways ? z.rx : z.ry,
-    rightEye: back(z.rightEye),
-    leftEye: back(z.leftEye),
-    nose: back(z.nose),
-    mouth: back(z.mouth),
-    tiltRad: undefined,
-  }));
-}
-
-export function expandAndFilterFaceZones(
-  rawZones: DetectedFaceZone[],
-  maxPeople = 2,
-  padding = 1.28
-): DetectedFaceZone[] {
-  const limit = Math.max(1, Math.min(12, Math.round(maxPeople || 2)));
-  const basePad = Math.max(0.85, Math.min(2.0, padding || 1.28));
-  return rawZones.slice(0, limit).map((z) => {
-    // Slightly widen margin on smaller/distant faces so thick watermarks never clip eyes/chin
-    const smallBoost = z.rx < 0.08 ? 1.12 : z.rx < 0.12 ? 1.05 : 1.0;
-    const pad = Math.min(2.15, basePad * smallBoost);
+  return decodeYunet(data, minScore, size).map((f) => {
+    const c = back({ x: f.x + f.w / 2, y: f.y + f.h / 2 });
+    const sideways = turn === 90 || turn === 270;
+    const w = (sideways ? f.h : f.w) / scale;
+    const h = (sideways ? f.w : f.h) / scale;
     return {
-      x: z.x,
-      y: z.y,
-      rx: Math.max(0.045, Math.min(0.47, z.rx * pad)),
-      ry: Math.max(0.05, Math.min(0.47, z.ry * pad)),
-      score: z.score,
-      rightEye: z.rightEye,
-      leftEye: z.leftEye,
-      nose: z.nose,
-      mouth: z.mouth,
-      tiltRad: z.tiltRad,
+      x: c.x - w / 2,
+      y: c.y - h / 2,
+      w,
+      h,
+      score: f.score,
+      points: f.points.map(back),
+      turn,
+      filter,
     };
   });
 }
 
-function runSerialized<T>(task: () => Promise<T>): Promise<T> {
-  const next = detectQueue.then(task, task);
-  detectQueue = next.catch(() => {});
-  return next;
+/** BlazeFace score of an upright, zoomed crop around the candidate (median of 3 zooms). */
+async function secondOpinion(source: CanvasImageSource, face: RawFace): Promise<number> {
+  const { ort, verifier } = await loadSession();
+  if (!verifyCanvas) verifyCanvas = createCanvas(VERIFIER_SIZE, VERIFIER_SIZE);
+  const ctx = verifyCanvas.getContext('2d', { willReadFrequently: true })!;
+  const n = VERIFIER_SIZE * VERIFIER_SIZE;
+  const scores: number[] = [];
+  for (const mult of VERIFIER_CROPS) {
+    const k = VERIFIER_SIZE / (Math.max(face.w, face.h) * mult);
+    ctx.save();
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, VERIFIER_SIZE, VERIFIER_SIZE);
+    ctx.imageSmoothingQuality = 'high';
+    if (face.filter) ctx.filter = face.filter;
+    ctx.translate(VERIFIER_SIZE / 2, VERIFIER_SIZE / 2);
+    ctx.rotate(-rollAngle(face));
+    ctx.scale(k, k);
+    ctx.drawImage(source, -(face.x + face.w / 2), -(face.y + face.h / 2));
+    ctx.restore();
+    const rgba = ctx.getImageData(0, 0, VERIFIER_SIZE, VERIFIER_SIZE).data;
+    const input = new Float32Array(n * 3); // RGB, -1..1
+    for (let i = 0; i < n; i++) {
+      for (let c = 0; c < 3; c++) input[i * 3 + c] = rgba[i * 4 + c] / 127.5 - 1;
+    }
+    const out = await verifier.run({
+      [verifier.inputNames[0]]: new ort.Tensor('float32', input, [1, VERIFIER_SIZE, VERIFIER_SIZE, 3]),
+    });
+    let logit = -100;
+    for (const v of (out.classificators as Tensor).data as Float32Array) if (v > logit) logit = v;
+    scores.push(1 / (1 + Math.exp(-logit)));
+  }
+  return median(scores);
 }
 
-/**
- * Confirm candidates with Face Mesh: confirmed faces get exact position / tilt,
- * weak unconfirmed ones (fabric, hands, toys...) are dropped.
- */
-async function verifyWithFaceMesh(
+/** Zoom in on a candidate at three scales; keep it only if it still looks like a face. */
+async function verify(source: CanvasImageSource, srcW: number, srcH: number, cand: RawFace) {
+  const cx = cand.x + cand.w / 2;
+  const cy = cand.y + cand.h / 2;
+  const scores: number[] = [];
+  let best: RawFace | null = null;
+  for (const mult of VERIFY_CROPS) {
+    const half = (Math.max(cand.w, cand.h) * mult) / 2;
+    const sx = Math.max(0, cx - half);
+    const sy = Math.max(0, cy - half);
+    const sw = Math.min(srcW, cx + half) - sx;
+    const sh = Math.min(srcH, cy + half) - sy;
+    const hits = await runRegion(
+      source,
+      { sx, sy, sw, sh, size: VERIFY_INPUT, turn: cand.turn, filter: cand.filter },
+      0.2
+    );
+    const hit = hits.filter((h) => sameFace(h, cand)).sort((a, b) => b.score - a.score)[0];
+    scores.push(hit?.score ?? 0);
+    if (hit && (!best || hit.score > best.score)) best = hit;
+    // two weak zooms already decide the median
+    if (scores.filter((v) => v < 0.65).length >= 2) return null;
+  }
+  const score = median(scores);
+  if (!best || score < 0.65) return null;
+  const face = { ...best, score };
+  if (!hasFaceLayout(face)) return null;
+  return acceptFace(score, await secondOpinion(source, face)) ? face : null;
+}
+
+async function detect(
   source: CanvasImageSource,
   srcW: number,
   srcH: number,
-  candidates: DetectedFaceZone[]
+  boostGroup: boolean
 ): Promise<DetectedFaceZone[]> {
-  if (candidates.length === 0) return candidates;
-  const meshes = await meshCandidates(source, srcW, srcH, candidates);
-  if (!meshes) return candidates;
+  const full = { sx: 0, sy: 0, sw: srcW, sh: srcH, size: YUNET_SIZE };
+  const accepted: RawFace[] = [];
 
-  const kept: DetectedFaceZone[] = [];
-  candidates.forEach((cand, i) => {
-    const points = meshes[i];
-    if (points) {
-      const zone = zoneFromMesh(points, srcW, srcH, Math.max(0.9, cand.score ?? 0));
-      // The mesh must be this face, not a neighbour that fell inside the crop
-      if (zoneCenterContained(zone, cand)) {
-        kept.push(zone);
-        return;
-      }
+  const consider = async (regions: Region[]) => {
+    const found: RawFace[] = [];
+    for (const region of regions) found.push(...(await runRegion(source, region, CANDIDATE_SCORE)));
+    for (const cand of mergeCandidates(found).slice(0, MAX_CANDIDATES)) {
+      if (accepted.some((a) => sameFace(a, cand))) continue;
+      const face = await verify(source, srcW, srcH, cand);
+      if (face) accepted.push(face);
     }
-    if ((cand.score ?? 0) >= UNCONFIRMED_MIN_SCORE) kept.push(cand);
-  });
+  };
 
-  // Never end up empty when the detector had a reasonably sure candidate
-  if (kept.length === 0) {
-    const best = [...candidates].sort((a, b) => (b.score ?? 0) - (a.score ?? 0))[0];
-    if ((best.score ?? 0) >= EXTRA_PASS_CONFIDENCE) kept.push(best);
+  const tiles: Region[] = [];
+  const tw = (srcW / 2) * 1.3;
+  const th = (srcH / 2) * 1.3;
+  for (const sy of [0, srcH - th]) {
+    for (const sx of [0, srcW - tw]) tiles.push({ sx, sy, sw: tw, sh: th, size: YUNET_SIZE });
   }
-  return kept;
+
+  // Extra passes run only while no real face has been confirmed
+  await consider(boostGroup ? [full, ...tiles] : [full]);
+  if (!accepted.length && !boostGroup) await consider(tiles);
+  if (!accepted.length) await consider([{ ...full, filter: 'brightness(1.3) contrast(1.2)' }]);
+  for (const turn of [90, 270, 180] as const) {
+    if (accepted.length) break; // lying babies / sideways heads
+    await consider([{ ...full, turn }]);
+  }
+
+  return mergeCandidates(accepted)
+    .sort((a, b) => b.score - a.score) // confidence, never size
+    .map((f) => toFaceZone(f, srcW, srcH));
 }
 
-/**
- * Multi-pass adaptive offline face detection directly from an already-decoded image/bitmap.
- * Pass 1: 512px full-frame (ultra-fast for normal portraits).
- * Pass 2: 2x2 overlapping tiles (group shots / distant faces) + lighting boost if dark/backlit.
- * Pass 3: Center-crop zoom if still 0 faces found.
- */
+/** Detect faces in an already decoded image. Returns [] when there is no person. */
 export async function detectFacesFromDrawable(
   srcKey: string,
   source: CanvasImageSource,
@@ -498,153 +300,36 @@ export async function detectFacesFromDrawable(
   if (!srcKey || srcW <= 0 || srcH <= 0) return [];
   const boostGroup = Boolean(options?.boostGroup);
   const cacheKey = boostGroup ? `${srcKey}#grp` : srcKey;
-
-  const cached = getCachedDetectedFaces(cacheKey);
+  const cached =
+    getCachedDetectedFaces(cacheKey) ??
+    (boostGroup ? null : getCachedDetectedFaces(`${srcKey}#grp`));
   if (cached) return cached;
 
-  // Reuse group result for non-group lookup since it's strictly richer
-  if (!boostGroup) {
-    const groupHit = getCachedDetectedFaces(`${srcKey}#grp`);
-    if (groupHit) return groupHit;
-  }
-
-  const fast = Boolean(options?.fast);
-  // Quick results live under their own key so the preview still gets the precise scan
-  const storeKey = fast ? `${cacheKey}#fast` : cacheKey;
-  if (fast) {
-    const fastHit =
-      getCachedDetectedFaces(storeKey) ??
-      (!boostGroup ? getCachedDetectedFaces(`${srcKey}#grp#fast`) : null);
-    if (fastHit) return fastHit;
-  }
-
-  return runSerialized(async () => {
-    const rechecked =
-      getCachedDetectedFaces(cacheKey) ?? (fast ? getCachedDetectedFaces(storeKey) : null);
-    if (rechecked) return rechecked;
-
-    const collected: DetectedFaceZone[] = [];
-    const mp = await initMediaPipeDetector();
-
-    if (mp) {
-      // Pass 1: Full-frame 512px detection
-      collected.push(
-        ...detectOnRegion(mp, source, 0, 0, srcW, srcH, srcW, srcH, DETECT_MAX_EDGE)
-      );
-
-      const maxDim = Math.max(srcW, srcH);
-
-      // Pass 2a: overlapping zoomed tiles find small / distant faces, even when a big
-      // face was already found. The finer 3x3 grid runs for groups or when nothing was found.
-      const grids: number[] = [];
-      if (fast) {
-        // v2.0 behaviour: tiles only for groups or when the full frame found nobody
-        if (maxDim >= 480 && (boostGroup || collected.length === 0)) grids.push(2);
-      } else {
-        if (maxDim >= 480) grids.push(2);
-        if (maxDim >= 960 && (boostGroup || collected.length === 0)) grids.push(3);
-      }
-      const tileMinScore = fast ? MIN_CONFIDENCE : EXTRA_PASS_CONFIDENCE;
-      for (const n of grids) {
-        const tw = Math.round((srcW / n) * 1.3);
-        const th = Math.round((srcH / n) * 1.3);
-        for (let row = 0; row < n; row++) {
-          for (let col = 0; col < n; col++) {
-            const ox = Math.round((col * (srcW - tw)) / (n - 1));
-            const oy = Math.round((row * (srcH - th)) / (n - 1));
-            collected.push(
-              ...detectOnRegion(
-                mp, source, ox, oy, tw, th, srcW, srcH,
-                TILE_DETECT_EDGE, undefined, tileMinScore
-              )
-            );
-          }
-        }
-      }
-
-      // Pass 2b: Backlit / dark wedding photo brightness & contrast recovery (only if 0 faces yet)
-      if (collected.length === 0) {
-        collected.push(
-          ...detectOnRegion(
-            mp,
-            source,
-            0,
-            0,
-            srcW,
-            srcH,
-            srcW,
-            srcH,
-            DETECT_MAX_EDGE,
-            'brightness(1.24) contrast(1.26)'
-          )
-        );
-      }
-
-      // Pass 3: Center-crop zoom fallback for distant single subjects (only if still 0 faces)
-      if (collected.length === 0 && maxDim >= 420) {
-        const cw = Math.round(srcW * 0.66);
-        const ch = Math.round(srcH * 0.66);
-        const cx = Math.round((srcW - cw) * 0.5);
-        const cy = Math.round((srcH - ch) * 0.36);
-        collected.push(
-          ...detectOnRegion(
-            mp,
-            source,
-            cx,
-            cy,
-            cw,
-            ch,
-            srcW,
-            srcH,
-            TILE_DETECT_EDGE,
-            'contrast(1.12)'
-          )
-        );
-      }
-      // Pass 4: lying babies / sideways or upside-down heads (only if still nothing)
-      if (collected.length === 0 && !fast) {
-        for (const turn of [90, 270, 180] as const) {
-          collected.push(...detectRotated(mp, source, srcW, srcH, turn));
-          if (collected.length > 0) break;
-        }
-      }
-    } else {
-      const nativeDet = getNativeDetector();
-      if (nativeDet) {
-        const scale = Math.min(1, DETECT_MAX_EDGE / Math.max(srcW, srcH));
-        const dw = Math.max(64, Math.round(srcW * scale));
-        const dh = Math.max(64, Math.round(srcH * scale));
-        const { canvas, ctx } = getScratchCanvas(dw, dh);
-        if (ctx) {
-          ctx.clearRect(0, 0, dw, dh);
-          ctx.drawImage(source, 0, 0, dw, dh);
-          try {
-            const faces = await nativeDet.detect(canvas);
-            for (const f of faces) {
-              const b = f.boundingBox;
-              if (!b || b.width <= 0 || b.height <= 0) continue;
-              const z = buildAnatomicalFaceZone(
-                b.x / dw,
-                b.y / dh,
-                b.width / dw,
-                b.height / dh,
-                0.72,
-                {}
-              );
-              if (z) collected.push(z);
-            }
-          } catch {
-            // ignore native fallback error
-          }
-        }
-      }
+  const next = queue.then(async () => {
+    const again = getCachedDetectedFaces(cacheKey);
+    if (again) return again;
+    const faces = await detect(source, srcW, srcH, boostGroup);
+    rawFaceCache.set(cacheKey, faces);
+    if (rawFaceCache.size > CACHE_MAX_ENTRIES) {
+      rawFaceCache.delete(rawFaceCache.keys().next().value!);
     }
-
-    const checked = fast
-      ? mergeOverlappingFaces(collected)
-      : await verifyWithFaceMesh(source, srcW, srcH, mergeOverlappingFaces(collected));
-    const merged = rankFacesByProminence(mergeOverlappingFaces(checked));
-    cacheSet(storeKey, merged);
-    return merged;
+    return faces;
   });
+  queue = next.catch(() => undefined);
+  return next;
+}
+
+/** Apply the user's limit and zone width. The limit is a maximum, never a quota. */
+export function expandAndFilterFaceZones(
+  rawZones: DetectedFaceZone[],
+  maxPeople = 2,
+  padding = 1.28
+): DetectedFaceZone[] {
+  const limit = Math.max(1, Math.min(12, Math.round(maxPeople || 2)));
+  const pad = Math.max(0.85, Math.min(2.0, padding || 1.28));
+  return rawZones.slice(0, limit).map((z) => ({
+    ...z,
+    rx: Math.min(0.47, z.rx * pad),
+    ry: Math.min(0.47, z.ry * pad),
+  }));
 }

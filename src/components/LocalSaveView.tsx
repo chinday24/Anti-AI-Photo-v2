@@ -45,6 +45,8 @@ import type {
   ProtectionConfig,
   WatermarkConfig,
 } from '../types/studio';
+import { getPerfMode, setPerfMode } from '../services/systemInfo';
+import type { PerfMode } from '../utils/concurrency';
 
 interface LocalSaveViewProps {
   photos: PhotoItem[];
@@ -348,14 +350,10 @@ export function LocalSaveView({
   const rootDisplayName =
     sourceInfo.savedRootName || album.title || 'Thư mục gốc';
 
-  const activeConcurrencyOption =
-    uploadConcurrency >= 8
-      ? 8
-      : uploadConcurrency >= 6
-        ? 6
-        : uploadConcurrency >= 4
-          ? 4
-          : 2;
+  // 0 = Auto. Only offer levels this machine can use.
+  const threads = navigator.hardwareConcurrency || 8;
+  const speedOptions = [0, 2, 4, 6, 8, 12, 16, 24, 32].filter((v) => v <= Math.max(8, threads));
+  const [perfMode, setPerfModeState] = useState<PerfMode>(getPerfMode);
 
   return (
     <div className="flex-1 overflow-y-auto studio-scroll bg-[#0B0B0C]">
@@ -948,33 +946,56 @@ export function LocalSaveView({
                 <div className="flex items-center justify-between text-xs">
                   <span className="text-[#A1A1AA]">Tốc độ xử lý song song</span>
                   <span className="font-mono text-[#E5A93B] font-medium tabular-nums">
-                    {activeConcurrencyOption} luồng
+                    {uploadConcurrency ? `${uploadConcurrency} luồng` : 'Tự động'}
                   </span>
                 </div>
-                <div className="grid grid-cols-4 gap-1.5">
-                  {[
-                    { value: 2, label: '2' },
-                    { value: 4, label: '4' },
-                    { value: 6, label: '6' },
-                    { value: 8, label: '8' },
-                  ].map((opt) => (
+                <div className="grid grid-cols-5 gap-1.5">
+                  {speedOptions.map((value) => (
                     <button
-                      key={opt.value}
+                      key={value}
                       type="button"
                       disabled={isBusy}
-                      onClick={() => onChangeUploadConcurrency(opt.value)}
+                      onClick={() => onChangeUploadConcurrency(value)}
                       className={`py-2 rounded-lg text-xs font-mono font-semibold border transition-colors cursor-pointer disabled:opacity-50 ${
-                        activeConcurrencyOption === opt.value
+                        uploadConcurrency === value
                           ? 'bg-[#E5A93B]/20 border-[#E5A93B]/70 text-[#F5E6C4]'
                           : 'bg-[#0D0D10] border-white/[0.08] text-[#A1A1AA] hover:text-[#F4F3EF] hover:border-white/[0.16]'
                       }`}
                     >
-                      {opt.label}
+                      {value || 'Auto'}
                     </button>
                   ))}
                 </div>
+                {uploadConcurrency === 0 && (
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {(
+                      [
+                        ['saver', 'Tiết kiệm'],
+                        ['balanced', 'Cân bằng'],
+                        ['performance', 'Hiệu năng cao'],
+                      ] as Array<[PerfMode, string]>
+                    ).map(([value, label]) => (
+                      <button
+                        key={value}
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => {
+                          setPerfMode(value);
+                          setPerfModeState(value);
+                        }}
+                        className={`py-1.5 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer disabled:opacity-50 ${
+                          perfMode === value
+                            ? 'bg-[#E5A93B]/20 border-[#E5A93B]/70 text-[#F5E6C4]'
+                            : 'bg-[#0D0D10] border-white/[0.08] text-[#A1A1AA] hover:text-[#F4F3EF] hover:border-white/[0.16]'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                )}
                 <p className="text-[11px] text-[#71717A]">
-                  Máy yếu chọn 2–4 luồng · Chạy 500–1.200 ảnh trên SSD khuyên dùng 6–8 luồng.
+                  Auto tự tăng giảm số ảnh xử lý cùng lúc theo tốc độ đo được và RAM còn trống.
                 </p>
               </div>
 
@@ -1126,7 +1147,13 @@ export function LocalSaveView({
               <ExportResultPanel
                 job={exportJob}
                 disabled={isBusy}
-                detail={lastResult ? formatDurationVi(lastResult.durationSec) : undefined}
+                detail={
+                  lastResult
+                    ? [formatDurationVi(lastResult.durationSec), lastResult.speedDetail]
+                        .filter(Boolean)
+                        .join(' · ')
+                    : undefined
+                }
                 onRetry={onRetryFailed}
                 onDismiss={onDismissResult}
                 actions={
@@ -1169,6 +1196,10 @@ export function LocalSaveView({
                     {summary.branchCount} nhánh thư mục
                   </strong>{' '}
                   bằng bản đã gắn Watermark. Không tạo thêm thư mục hay file phụ.
+                </p>
+                <p className="text-xs text-[#A1A1AA] break-all">
+                  Thư mục đích: <strong className="text-[#F4F3EF]">{rootDisplayName}</strong>. Ảnh gốc sẽ bị
+                  thay thế và không khôi phục được.
                 </p>
               </div>
             </div>

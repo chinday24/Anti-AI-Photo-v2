@@ -19,6 +19,14 @@ import {
   type ExportErrorKind,
   type ExportTracker,
 } from '../utils/exportRetry';
+import { disposeRenderPool, setRenderPoolSize } from './renderPool';
+import {
+  AdaptiveConcurrency,
+  concurrencyLimits,
+  formatStageAverages,
+  type StageTimings,
+} from '../utils/concurrency';
+import { getPerfMode, readSystemInfo } from './systemInfo';
 
 interface WritableStreamLike {
   write: (data: Blob | Uint8Array | ArrayBuffer) => Promise<void>;
@@ -80,6 +88,8 @@ export interface LocalSaveResult {
   targetPath?: string;
   durationSec: number;
   mode: 'overwrite' | 'copy_to_folder' | 'zip';
+  /** Measured speed and average time per stage */
+  speedDetail?: string;
   /** Where the files went; pass it back to retry into the same folder. */
   target?: LocalSaveTarget;
 }
@@ -487,7 +497,15 @@ export async function exportPhotosLocally(options: {
     }
   }
 
-  const workerCount = Math.max(1, Math.min(8, concurrency, photos.length || 1));
+  // concurrency 0 = Auto: start from the hardware, then follow the measured speed
+  let system = await readSystemInfo();
+  const limits = concurrencyLimits(system, getPerfMode());
+  const auto = concurrency > 0 ? null : new AdaptiveConcurrency(limits.start, limits.max);
+  const poolSize = auto ? limits.max : Math.min(32, concurrency);
+  const workerCount = Math.max(1, Math.min(poolSize, photos.length || 1));
+  setRenderPoolSize(workerCount);
+  const stageTotals: StageTimings = {};
+  let timedPhotos = 0;
   const failedFiles: string[] = [];
   const failedIds: string[] = [];
   const skippedFiles: string[] = [];
@@ -560,12 +578,21 @@ export async function exportPhotosLocally(options: {
       ? inferFormatFromFileName(photo.name)
       : undefined;
     let undoNewFile: (() => Promise<void>) | null = null;
+    const timings: StageTimings = {};
+    let writeStarted = 0;
+    const countTimings = () => {
+      timings.write = performance.now() - writeStarted;
+      for (const [k, v] of Object.entries(timings) as Array<[keyof StageTimings, number]>) {
+        stageTotals[k] = (stageTotals[k] ?? 0) + v;
+      }
+      timedPhotos += 1;
+    };
 
     try {
       const { blob, ext } = await exportPhotoBlob(photo, watermark, protection, {
         overrideFormat,
         skipWatermark,
-        fastFaces: true,
+        timings,
       }).catch(async (err) => {
         throw await diagnoseRenderError(photo.src, err);
       });
@@ -579,6 +606,9 @@ export async function exportPhotosLocally(options: {
       }
 
       if (abortSignal?.aborted) return { state: 'aborted' };
+      // Never let an empty result reach the disk (it could replace an original)
+      if (!blob.size) throw new Error('Ảnh xuất bị rỗng');
+      writeStarted = performance.now();
 
       // Custom naming never replaces a file; a retry never replaces a good result
       const noReplace =
@@ -603,6 +633,7 @@ export async function exportPhotosLocally(options: {
           noReplace,
         });
         if (res.ok) {
+          countTimings();
           const written = res.writtenPath?.split(/[\\/]/).pop();
           return { state: 'saved', path: inFolder(written || outName) };
         }
@@ -670,6 +701,7 @@ export async function exportPhotosLocally(options: {
         throw err;
       }
       undoNewFile = null;
+      countTimings();
       return { state: 'saved', path: inFolder(fileName) };
     } catch (err) {
       if (abortSignal?.aborted) return { state: 'aborted' };
@@ -680,9 +712,15 @@ export async function exportPhotosLocally(options: {
     }
   };
 
-  const worker = async () => {
+  const worker = async (slot: number) => {
     while (true) {
       if (abortSignal?.aborted) return;
+      // Auto mode parks the workers above the current limit
+      if (auto && slot >= auto.limit) {
+        if (nextIndex >= photos.length) return;
+        await new Promise<void>((r) => window.setTimeout(r, 250));
+        continue;
+      }
       const idx = nextIndex++;
       if (idx >= photos.length) return;
 
@@ -724,6 +762,10 @@ export async function exportPhotosLocally(options: {
         }
       } finally {
         completed += 1;
+        if (auto) {
+          if (completed % 8 === 0) system = await readSystemInfo();
+          auto.record(Date.now(), system.freeMemGB);
+        }
         report(
           subPath
             ? `${subPath}/${photo.name}`
@@ -734,8 +776,9 @@ export async function exportPhotosLocally(options: {
   };
 
   try {
-    await Promise.all(Array.from({ length: workerCount }, () => worker()));
+    await Promise.all(Array.from({ length: workerCount }, (_, slot) => worker(slot)));
   } finally {
+    disposeRenderPool();
     dirPromiseCache.clear();
     if (tracker || photos.length >= 40) {
       clearImageCaches();
@@ -743,6 +786,11 @@ export async function exportPhotosLocally(options: {
   }
 
   const durationSec = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
+  const stageSummary = formatStageAverages(stageTotals, timedPhotos);
+  console.info(
+    `[export] ${savedCount} ảnh trong ${durationSec}s (${Math.round((savedCount / durationSec) * 60)} ảnh/phút), ` +
+      `${auto ? `Auto, kết thúc ở ${auto.limit}` : workerCount} luồng. TB mỗi ảnh: ${stageSummary}`
+  );
 
   report(
     abortSignal?.aborted
@@ -762,6 +810,9 @@ export async function exportPhotosLocally(options: {
     targetName,
     targetPath: electronTargetRoot ?? undefined,
     durationSec,
+    speedDetail: stageSummary
+      ? `${Math.round((savedCount / durationSec) * 60)} ảnh/phút · TB mỗi ảnh: ${stageSummary}`
+      : undefined,
     mode,
     target: { name: targetName, electronRoot: electronTargetRoot, browserRoot: browserTargetRoot },
   };
@@ -844,7 +895,6 @@ export async function exportPhotosToZip(options: {
             return await exportPhotoBlob(photo, watermark, protection, {
               overrideFormat,
               skipWatermark,
-              fastFaces: true,
             });
           } catch (err) {
             throw await diagnoseRenderError(photo.src, err);
