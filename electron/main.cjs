@@ -613,6 +613,10 @@ ipcMain.handle('desktop:write-local-image', async (_event, payload) => {
     }
     tmpPath = `${target}.antiai_tmp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     await fs.promises.writeFile(tmpPath, buffer);
+    // Never replace the original with a truncated file
+    if ((await fs.promises.stat(tmpPath)).size !== buffer.length) {
+      throw new Error('File tạm ghi chưa đầy đủ, ảnh gốc được giữ nguyên.');
+    }
     let lastRenameErr = null;
     for (let attempt = 0; attempt < 4; attempt += 1) {
       try {

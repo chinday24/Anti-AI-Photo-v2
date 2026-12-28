@@ -1200,6 +1200,11 @@ export function LocalSaveView({
                 <p className="text-xs text-[#A1A1AA] break-all">
                   Thư mục đích: <strong className="text-[#F4F3EF]">{rootDisplayName}</strong>. Ảnh gốc sẽ bị
                   thay thế và không khôi phục được.
+                  {protection.resizeEnabled !== false && (
+                    <strong className="block text-[#F87171]">
+                      Ảnh gốc cũng bị đổi kích thước ({formatResizeSummary(protection)}).
+                    </strong>
+                  )}
                 </p>
               </div>
             </div>
