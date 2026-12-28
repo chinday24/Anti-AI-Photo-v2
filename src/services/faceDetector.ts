@@ -2,15 +2,24 @@ import { FaceDetector, FilesetResolver } from '@mediapipe/tasks-vision';
 import type { DetectedFacePoint, DetectedFaceZone } from '../types/studio';
 import { zoneFromMesh } from '../utils/faceMeshZone';
 import { meshCandidates } from './faceMeshLips';
+import {
+  hasFaceAnatomy,
+  meshMatchesCandidate,
+  rankFaces,
+  NO_MESH_MIN_SCORE,
+  UNCONFIRMED_MIN_SCORE,
+} from '../utils/faceGeometry';
 
 const WASM_BASE_PATH = '/mediapipe/wasm';
 const MODEL_ASSET_PATH = '/mediapipe/blaze_face_short_range.tflite';
 const DETECT_MAX_EDGE = 512; // Higher res keeps secondary, tilted & distant wedding faces sharp
 const TILE_DETECT_EDGE = 384;
-const MIN_CONFIDENCE = 0.32;
-const EXTRA_PASS_CONFIDENCE = 0.5; // zoomed / rotated passes must be surer, to avoid false faces
+// Low on purpose: these are only proposals, Face Mesh decides which of them are faces
+const MIN_CONFIDENCE = 0.35;
+// Preview and export are analysed at the same size, so they agree with each other
+const ANALYSIS_MAX_EDGE = 1600;
+const MAX_CANDIDATES = 24;
 const CACHE_MAX_ENTRIES = 2000;
-const UNCONFIRMED_MIN_SCORE = 0.65; // kept even if Face Mesh cannot confirm it (profile, tiny)
 const MAX_TILT_RAD = 0.65; // ~37 deg safety clamp
 
 interface NativeFaceDetectorLike {
@@ -24,12 +33,6 @@ interface NativeFaceDetectorLike {
 export interface DetectFacesOptions {
   /** Also run 2x2 overlapping tile scan to catch small/distant faces in group shots */
   boostGroup?: boolean;
-  /**
-   * Batch export speed mode (the v2.0 behaviour): full frame first, tiles only for
-   * groups or when nothing was found, no 3x3 / rotated passes and no Face Mesh check.
-   * A precise result already cached (e.g. from the preview) is still reused.
-   */
-  fast?: boolean;
 }
 
 let detectorInstance: FaceDetector | null = null;
@@ -61,10 +64,11 @@ export function getCachedDetectedFaces(srcKey: string): DetectedFaceZone[] | nul
   return hit;
 }
 
-/** Forget the detected faces of a photo that was removed. */
+/** Forget the detected faces of a photo that was removed (all scan modes and edit variants). */
 export function releaseFaceDetection(srcKey: string): void {
-  rawFaceCache.delete(srcKey);
-  rawFaceCache.delete(`${srcKey}#grp`);
+  for (const key of [...rawFaceCache.keys()]) {
+    if (key === srcKey || key.startsWith(`${srcKey}#`)) rawFaceCache.delete(key);
+  }
 }
 
 export function clearFaceDetectionCache(): void {
@@ -166,6 +170,8 @@ function buildAnatomicalFaceZone(
   bw: number,
   bh: number,
   score: number,
+  srcW: number,
+  srcH: number,
   kps: {
     rightEye?: DetectedFacePoint;
     leftEye?: DetectedFacePoint;
@@ -186,10 +192,11 @@ function buildAnatomicalFaceZone(
   let tiltRad: number | undefined;
 
   if (kps.rightEye && kps.leftEye) {
-    const dx = kps.leftEye.x - kps.rightEye.x;
-    const dy = kps.leftEye.y - kps.rightEye.y;
+    // Angles and distances need real pixels: photos are not square
+    const dx = (kps.leftEye.x - kps.rightEye.x) * srcW;
+    const dy = (kps.leftEye.y - kps.rightEye.y) * srcH;
     const eyeDist = Math.hypot(dx, dy);
-    if (eyeDist > 0.015) {
+    if (eyeDist > Math.max(bw * srcW, bh * srcH) * 0.08) {
       let angle = Math.atan2(dy, dx);
       if (Math.abs(angle) > Math.PI / 2) {
         angle = angle > 0 ? angle - Math.PI : angle + Math.PI;
@@ -205,11 +212,11 @@ function buildAnatomicalFaceZone(
         // Blend anatomical midpoint with bounding box center for rock-solid coverage
         cx = cx * 0.45 + faceMidX * 0.55;
         cy = cy * 0.45 + faceMidY * 0.55;
-        const eyeMouthDist = Math.hypot(kps.mouth.x - eyeMidX, kps.mouth.y - eyeMidY);
-        rx = Math.max(rx, eyeDist * 1.18);
-        ry = Math.max(ry, eyeMouthDist * 1.68);
+        const eyeMouthDist = Math.hypot((kps.mouth.x - eyeMidX) * srcW, (kps.mouth.y - eyeMidY) * srcH);
+        rx = Math.max(rx, (eyeDist * 1.18) / srcW);
+        ry = Math.max(ry, (eyeMouthDist * 1.68) / srcH);
       } else {
-        rx = Math.max(rx, eyeDist * 1.15);
+        rx = Math.max(rx, (eyeDist * 1.15) / srcW);
       }
     }
   }
@@ -293,16 +300,6 @@ function mergeOverlappingFaces(zones: DetectedFaceZone[]): DetectedFaceZone[] {
   return kept;
 }
 
-function rankFacesByProminence(zones: DetectedFaceZone[]): DetectedFaceZone[] {
-  return [...zones].sort((a, b) => {
-    const areaA = a.rx * a.ry;
-    const areaB = b.rx * b.ry;
-    const scoreA = areaA * (0.45 + (a.score ?? 0.5));
-    const scoreB = areaB * (0.45 + (b.score ?? 0.5));
-    return scoreB - scoreA;
-  });
-}
-
 function detectOnRegion(
   mp: FaceDetector,
   source: CanvasImageSource,
@@ -313,8 +310,7 @@ function detectOnRegion(
   fullW: number,
   fullH: number,
   targetEdge: number,
-  filter?: string,
-  minScore = MIN_CONFIDENCE
+  filter?: string
 ): DetectedFaceZone[] {
   const scale = Math.min(1, targetEdge / Math.max(sw, sh));
   const dw = Math.max(64, Math.round(sw * scale));
@@ -338,7 +334,7 @@ function detectOnRegion(
       const box = d.boundingBox;
       if (!box || box.width <= 0 || box.height <= 0) continue;
       const score = d.categories?.[0]?.score ?? 0.5;
-      if (score < minScore) continue;
+      if (score < MIN_CONFIDENCE) continue;
 
       const mapPt = (kp?: { x: number; y: number }): DetectedFacePoint | undefined => {
         if (!kp || !Number.isFinite(kp.x) || !Number.isFinite(kp.y)) return undefined;
@@ -354,7 +350,7 @@ function detectOnRegion(
       const bw = ((box.width / dw) * sw) / fullW;
       const bh = ((box.height / dh) * sh) / fullH;
 
-      const zone = buildAnatomicalFaceZone(bx, by, bw, bh, score, {
+      const zone = buildAnatomicalFaceZone(bx, by, bw, bh, score, fullW, fullH, {
         rightEye: mapPt(kps[0]),
         leftEye: mapPt(kps[1]),
         nose: mapPt(kps[2]),
@@ -400,7 +396,7 @@ function detectRotated(
   const cw = canvas.width;
   const ch = canvas.height;
   return detectOnRegion(
-    mp, canvas, 0, 0, cw, ch, cw, ch, DETECT_MAX_EDGE, undefined, EXTRA_PASS_CONFIDENCE
+    mp, canvas, 0, 0, cw, ch, cw, ch, DETECT_MAX_EDGE
   ).map((z) => ({
     ...z,
     ...back({ x: z.x, y: z.y })!,
@@ -446,47 +442,141 @@ function runSerialized<T>(task: () => Promise<T>): Promise<T> {
   return next;
 }
 
+type Zone = DetectedFaceZone & { verified?: boolean };
+
 /**
- * Confirm candidates with Face Mesh: confirmed faces get exact position / tilt,
- * weak unconfirmed ones (fabric, hands, toys...) are dropped.
+ * Keep only candidates that Face Mesh confirms as a face (exact position and tilt).
+ * Unconfirmed ones (lettering, dolls, fabric, hands, flowers) are dropped for good;
+ * only a near-certain detection with face-like keypoints survives without it.
  */
 async function verifyWithFaceMesh(
   source: CanvasImageSource,
   srcW: number,
   srcH: number,
-  candidates: DetectedFaceZone[]
-): Promise<DetectedFaceZone[]> {
-  if (candidates.length === 0) return candidates;
+  candidates: Zone[]
+): Promise<Zone[]> {
+  if (candidates.length === 0) return [];
+  const px = (p?: DetectedFacePoint) => p && { x: p.x * srcW, y: p.y * srcH };
+  const anatomy = (c: Zone) =>
+    hasFaceAnatomy(
+      { rightEye: px(c.rightEye), leftEye: px(c.leftEye), nose: px(c.nose), mouth: px(c.mouth) },
+      c.rx * srcW * 2,
+      c.ry * srcH * 2
+    );
+  const confirm = (cand: Zone, points: { x: number; y: number }[] | null): Zone | null => {
+    if (!points) return null;
+    const zone = zoneFromMesh(points, srcW, srcH, cand.score ?? 0.5);
+    return meshMatchesCandidate(zone, cand, srcW, srcH) ? { ...zone, verified: true } : null;
+  };
+
   const meshes = await meshCandidates(source, srcW, srcH, candidates);
-  if (!meshes) return candidates;
-
-  const kept: DetectedFaceZone[] = [];
-  candidates.forEach((cand, i) => {
-    const points = meshes[i];
-    if (points) {
-      const zone = zoneFromMesh(points, srcW, srcH, Math.max(0.9, cand.score ?? 0));
-      // The mesh must be this face, not a neighbour that fell inside the crop
-      if (zoneCenterContained(zone, cand)) {
-        kept.push(zone);
-        return;
-      }
-    }
-    if ((cand.score ?? 0) >= UNCONFIRMED_MIN_SCORE) kept.push(cand);
-  });
-
-  // Never end up empty when the detector had a reasonably sure candidate
-  if (kept.length === 0) {
-    const best = [...candidates].sort((a, b) => (b.score ?? 0) - (a.score ?? 0))[0];
-    if ((best.score ?? 0) >= EXTRA_PASS_CONFIDENCE) kept.push(best);
+  if (!meshes) {
+    return candidates.filter((c) => (c.score ?? 0) >= NO_MESH_MIN_SCORE && anatomy(c));
   }
-  return kept;
+  const out: Array<Zone | null> = candidates.map((c, i) => confirm(c, meshes[i]));
+
+  // A second, wider look for those that failed (head partly outside the first crop)
+  const failed = candidates.map((_, i) => i).filter((i) => !out[i]);
+  if (failed.length > 0) {
+    const retry = await meshCandidates(source, srcW, srcH, failed.map((i) => candidates[i]), 1.7);
+    failed.forEach((i, n) => {
+      const cand = candidates[i];
+      out[i] =
+        confirm(cand, retry?.[n] ?? null) ??
+        ((cand.score ?? 0) >= UNCONFIRMED_MIN_SCORE && anatomy(cand) ? cand : null);
+    });
+  }
+  return out.filter((z): z is Zone => z !== null);
+}
+
+/** Run one scan of an n x n grid of overlapping zoomed tiles. */
+function detectTiles(mp: FaceDetector, source: CanvasImageSource, w: number, h: number, n: number): Zone[] {
+  const out: Zone[] = [];
+  const tw = Math.round((w / n) * 1.3);
+  const th = Math.round((h / n) * 1.3);
+  for (let row = 0; row < n; row++) {
+    for (let col = 0; col < n; col++) {
+      const ox = Math.round((col * (w - tw)) / (n - 1));
+      const oy = Math.round((row * (h - th)) / (n - 1));
+      out.push(...detectOnRegion(mp, source, ox, oy, tw, th, w, h, TILE_DETECT_EDGE));
+    }
+  }
+  return out;
+}
+
+async function scanFaces(
+  mp: FaceDetector,
+  source: CanvasImageSource,
+  w: number,
+  h: number,
+  boostGroup: boolean
+): Promise<Zone[]> {
+  const maxDim = Math.max(w, h);
+  const tried: Zone[] = [];
+  const accepted: Zone[] = [];
+  const consider = async (found: Zone[]) => {
+    // A spot that was already judged (kept or rejected) is not judged again
+    const fresh = mergeOverlappingFaces(found)
+      .filter((c) => !tried.some((t) => zoneIoU(t, c) > 0.6))
+      .slice(0, MAX_CANDIDATES);
+    tried.push(...fresh);
+    accepted.push(...(await verifyWithFaceMesh(source, w, h, fresh)));
+  };
+
+  // Stage 1: enough for ordinary portraits and groups
+  const first: Zone[] = detectOnRegion(mp, source, 0, 0, w, h, w, h, DETECT_MAX_EDGE);
+  if (maxDim >= 480) first.push(...detectTiles(mp, source, w, h, 2));
+  if (boostGroup && maxDim >= 720) first.push(...detectTiles(mp, source, w, h, 3));
+  await consider(first);
+
+  // Extra stages only while no real face has been confirmed (small, dim, lying)
+  if (accepted.length === 0 && maxDim >= 480) {
+    await consider([
+      ...(boostGroup ? [] : detectTiles(mp, source, w, h, 3)),
+      ...(maxDim >= 900 ? detectTiles(mp, source, w, h, 4) : []),
+    ]);
+  }
+  if (accepted.length === 0) {
+    await consider(
+      detectOnRegion(mp, source, 0, 0, w, h, w, h, DETECT_MAX_EDGE, 'brightness(1.24) contrast(1.26)')
+    );
+  }
+  if (accepted.length === 0) {
+    for (const turn of [90, 270, 180] as const) {
+      await consider(detectRotated(mp, source, w, h, turn));
+      if (accepted.length > 0) break;
+    }
+  }
+  return accepted;
+}
+
+async function scanNative(source: CanvasImageSource, w: number, h: number): Promise<Zone[]> {
+  const nativeDet = getNativeDetector();
+  if (!nativeDet) return [];
+  const scale = Math.min(1, DETECT_MAX_EDGE / Math.max(w, h));
+  const dw = Math.max(64, Math.round(w * scale));
+  const dh = Math.max(64, Math.round(h * scale));
+  const { canvas, ctx } = getScratchCanvas(dw, dh);
+  if (!ctx) return [];
+  ctx.clearRect(0, 0, dw, dh);
+  ctx.drawImage(source, 0, 0, dw, dh);
+  const out: Zone[] = [];
+  try {
+    for (const f of await nativeDet.detect(canvas)) {
+      const b = f.boundingBox;
+      if (!b || b.width <= 0 || b.height <= 0) continue;
+      const z = buildAnatomicalFaceZone(b.x / dw, b.y / dh, b.width / dw, b.height / dh, 0.72, w, h, {});
+      if (z) out.push(z);
+    }
+  } catch {
+    // ignore native fallback error
+  }
+  return out;
 }
 
 /**
- * Multi-pass adaptive offline face detection directly from an already-decoded image/bitmap.
- * Pass 1: 512px full-frame (ultra-fast for normal portraits).
- * Pass 2: 2x2 overlapping tiles (group shots / distant faces) + lighting boost if dark/backlit.
- * Pass 3: Center-crop zoom if still 0 faces found.
+ * Offline face detection from an already-decoded image. Preview, editor and batch
+ * export all use this one path, so every exported face has passed the same checks.
  */
 export async function detectFacesFromDrawable(
   srcKey: string,
@@ -498,153 +588,44 @@ export async function detectFacesFromDrawable(
   if (!srcKey || srcW <= 0 || srcH <= 0) return [];
   const boostGroup = Boolean(options?.boostGroup);
   const cacheKey = boostGroup ? `${srcKey}#grp` : srcKey;
+  // A group result is strictly richer, so it also serves single-person lookups
+  const lookup = () =>
+    getCachedDetectedFaces(cacheKey) ?? (boostGroup ? null : getCachedDetectedFaces(`${srcKey}#grp`));
 
-  const cached = getCachedDetectedFaces(cacheKey);
+  const cached = lookup();
   if (cached) return cached;
 
-  // Reuse group result for non-group lookup since it's strictly richer
-  if (!boostGroup) {
-    const groupHit = getCachedDetectedFaces(`${srcKey}#grp`);
-    if (groupHit) return groupHit;
-  }
-
-  const fast = Boolean(options?.fast);
-  // Quick results live under their own key so the preview still gets the precise scan
-  const storeKey = fast ? `${cacheKey}#fast` : cacheKey;
-  if (fast) {
-    const fastHit =
-      getCachedDetectedFaces(storeKey) ??
-      (!boostGroup ? getCachedDetectedFaces(`${srcKey}#grp#fast`) : null);
-    if (fastHit) return fastHit;
-  }
-
   return runSerialized(async () => {
-    const rechecked =
-      getCachedDetectedFaces(cacheKey) ?? (fast ? getCachedDetectedFaces(storeKey) : null);
+    const rechecked = lookup();
     if (rechecked) return rechecked;
 
-    const collected: DetectedFaceZone[] = [];
-    const mp = await initMediaPipeDetector();
-
-    if (mp) {
-      // Pass 1: Full-frame 512px detection
-      collected.push(
-        ...detectOnRegion(mp, source, 0, 0, srcW, srcH, srcW, srcH, DETECT_MAX_EDGE)
-      );
-
-      const maxDim = Math.max(srcW, srcH);
-
-      // Pass 2a: overlapping zoomed tiles find small / distant faces, even when a big
-      // face was already found. The finer 3x3 grid runs for groups or when nothing was found.
-      const grids: number[] = [];
-      if (fast) {
-        // v2.0 behaviour: tiles only for groups or when the full frame found nobody
-        if (maxDim >= 480 && (boostGroup || collected.length === 0)) grids.push(2);
-      } else {
-        if (maxDim >= 480) grids.push(2);
-        if (maxDim >= 960 && (boostGroup || collected.length === 0)) grids.push(3);
-      }
-      const tileMinScore = fast ? MIN_CONFIDENCE : EXTRA_PASS_CONFIDENCE;
-      for (const n of grids) {
-        const tw = Math.round((srcW / n) * 1.3);
-        const th = Math.round((srcH / n) * 1.3);
-        for (let row = 0; row < n; row++) {
-          for (let col = 0; col < n; col++) {
-            const ox = Math.round((col * (srcW - tw)) / (n - 1));
-            const oy = Math.round((row * (srcH - th)) / (n - 1));
-            collected.push(
-              ...detectOnRegion(
-                mp, source, ox, oy, tw, th, srcW, srcH,
-                TILE_DETECT_EDGE, undefined, tileMinScore
-              )
-            );
-          }
-        }
-      }
-
-      // Pass 2b: Backlit / dark wedding photo brightness & contrast recovery (only if 0 faces yet)
-      if (collected.length === 0) {
-        collected.push(
-          ...detectOnRegion(
-            mp,
-            source,
-            0,
-            0,
-            srcW,
-            srcH,
-            srcW,
-            srcH,
-            DETECT_MAX_EDGE,
-            'brightness(1.24) contrast(1.26)'
-          )
-        );
-      }
-
-      // Pass 3: Center-crop zoom fallback for distant single subjects (only if still 0 faces)
-      if (collected.length === 0 && maxDim >= 420) {
-        const cw = Math.round(srcW * 0.66);
-        const ch = Math.round(srcH * 0.66);
-        const cx = Math.round((srcW - cw) * 0.5);
-        const cy = Math.round((srcH - ch) * 0.36);
-        collected.push(
-          ...detectOnRegion(
-            mp,
-            source,
-            cx,
-            cy,
-            cw,
-            ch,
-            srcW,
-            srcH,
-            TILE_DETECT_EDGE,
-            'contrast(1.12)'
-          )
-        );
-      }
-      // Pass 4: lying babies / sideways or upside-down heads (only if still nothing)
-      if (collected.length === 0 && !fast) {
-        for (const turn of [90, 270, 180] as const) {
-          collected.push(...detectRotated(mp, source, srcW, srcH, turn));
-          if (collected.length > 0) break;
-        }
-      }
-    } else {
-      const nativeDet = getNativeDetector();
-      if (nativeDet) {
-        const scale = Math.min(1, DETECT_MAX_EDGE / Math.max(srcW, srcH));
-        const dw = Math.max(64, Math.round(srcW * scale));
-        const dh = Math.max(64, Math.round(srcH * scale));
-        const { canvas, ctx } = getScratchCanvas(dw, dh);
-        if (ctx) {
-          ctx.clearRect(0, 0, dw, dh);
-          ctx.drawImage(source, 0, 0, dw, dh);
-          try {
-            const faces = await nativeDet.detect(canvas);
-            for (const f of faces) {
-              const b = f.boundingBox;
-              if (!b || b.width <= 0 || b.height <= 0) continue;
-              const z = buildAnatomicalFaceZone(
-                b.x / dw,
-                b.y / dh,
-                b.width / dw,
-                b.height / dh,
-                0.72,
-                {}
-              );
-              if (z) collected.push(z);
-            }
-          } catch {
-            // ignore native fallback error
-          }
-        }
+    const k = Math.min(1, ANALYSIS_MAX_EDGE / Math.max(srcW, srcH));
+    const w = Math.max(1, Math.round(srcW * k));
+    const h = Math.max(1, Math.round(srcH * k));
+    let analysis = source;
+    let copy: HTMLCanvasElement | null = null;
+    if (k < 1) {
+      copy = document.createElement('canvas');
+      copy.width = w;
+      copy.height = h;
+      const ctx = copy.getContext('2d')!;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(source, 0, 0, w, h);
+      analysis = copy;
+    }
+    try {
+      const mp = await initMediaPipeDetector();
+      const found = mp
+        ? await scanFaces(mp, analysis, w, h, boostGroup)
+        : await verifyWithFaceMesh(analysis, w, h, await scanNative(analysis, w, h));
+      const merged = rankFaces(mergeOverlappingFaces(found));
+      cacheSet(cacheKey, merged);
+      return merged;
+    } finally {
+      if (copy) {
+        copy.width = 0;
+        copy.height = 0;
       }
     }
-
-    const checked = fast
-      ? mergeOverlappingFaces(collected)
-      : await verifyWithFaceMesh(source, srcW, srcH, mergeOverlappingFaces(collected));
-    const merged = rankFacesByProminence(mergeOverlappingFaces(checked));
-    cacheSet(storeKey, merged);
-    return merged;
   });
 }

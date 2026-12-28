@@ -154,6 +154,7 @@ import {
   getOriginalPhotoCode,
   renderProtectedCanvas,
 } from './utils/watermarkEngine';
+import { CONCURRENCY_LEVELS } from './utils/autoConcurrency';
 import { STORAGE_UI_PREFS_KEY } from './services/settingsPersist';
 import { releasePhotoMemory } from './services/photoMemory';
 
@@ -557,15 +558,18 @@ export default function App() {
     try {
       const saved = localStorage.getItem(STORAGE_DRIVE_ORG_KEY);
       if (saved) {
-        const parsed = JSON.parse(saved) as { concurrency?: number };
-        if (parsed.concurrency && [2, 4, 6, 8].includes(parsed.concurrency)) {
-          return parsed.concurrency;
+        const parsed = JSON.parse(saved) as { concurrency?: number; concurrencyAuto?: boolean };
+        const n = parsed.concurrency;
+        // 4 saved before Auto existed was the old default, not a choice
+        const chosen = parsed.concurrencyAuto !== undefined || n !== 4;
+        if (n !== undefined && chosen && [0, ...CONCURRENCY_LEVELS].includes(n)) {
+          return n;
         }
       }
     } catch {
       // ignore
     }
-    return 4;
+    return 0;
   });
   const [folderLinkInput, setFolderLinkInput] = useState('');
   const [folderLinkBusy, setFolderLinkBusy] = useState(false);
@@ -1178,6 +1182,7 @@ export default function App() {
           rootName: driveRootName,
           groupByMonth,
           concurrency: uploadConcurrency,
+          concurrencyAuto: uploadConcurrency === 0,
         })
       );
     } catch {
@@ -1433,7 +1438,7 @@ export default function App() {
             ? `Đã nạp nhanh ${added.length} ảnh từ ${subCount} thư mục con (giữ nguyên cấu trúc)!`
             : added.length === 1
               ? `Đã nạp ${added[0].code} và áp dụng Watermark + Anti-AI!`
-              : `Đã nạp nhanh ${added.length} ảnh sẵn sàng xử lý ${uploadConcurrency} luồng song song!`,
+              : `Đã nạp nhanh ${added.length} ảnh sẵn sàng xử lý ${uploadConcurrency || 'Auto'} luồng song song!`,
           'success'
         );
       }
@@ -2168,7 +2173,7 @@ export default function App() {
         watermark: driveRunRef.current?.watermark ?? watermark,
         protection: job.options.protection,
         lockViewerDownload: job.options.lockViewerDownload ?? true,
-        concurrency: uploadConcurrency,
+        concurrency: uploadConcurrency || 4,
         preserveOriginalNames: job.options.preserveOriginalName,
         skipWatermark: job.options.skipWatermark,
         abortSignal: controller.signal,
@@ -2277,7 +2282,7 @@ export default function App() {
         protection,
         sharePublic,
         lockViewerDownload,
-        concurrency: uploadConcurrency,
+        concurrency: uploadConcurrency || 4,
         preserveOriginalNames: preserveDriveNames,
         skipWatermark: !exportIncludeWatermark,
         abortSignal: controller.signal,
@@ -3092,7 +3097,7 @@ export default function App() {
             folderLinkBusy={folderLinkBusy}
             folderLinkError={folderLinkError}
             groupByMonth={groupByMonth}
-            uploadConcurrency={uploadConcurrency}
+            uploadConcurrency={uploadConcurrency || 4}
             preserveOriginalNames={preserveDriveNames}
             sharePublic={sharePublic}
             lockViewerDownload={lockViewerDownload}

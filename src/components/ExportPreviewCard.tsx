@@ -28,6 +28,7 @@ interface ExportPreviewCardProps {
   protection: ProtectionConfig;
   includeWatermark?: boolean;
   preferredPhotoId?: string | null;
+  paused?: boolean;
   title?: string;
 }
 
@@ -46,6 +47,7 @@ export function ExportPreviewCard({
   protection,
   includeWatermark = true,
   preferredPhotoId = null,
+  paused = false,
   title = 'Ảnh xem trước bản xuất',
 }: ExportPreviewCardProps) {
   const [indexOffset, setIndexOffset] = useState(0);
@@ -127,6 +129,11 @@ export function ExportPreviewCard({
 
   // Re-render actual export output (debounced) whenever photo or export settings change
   useEffect(() => {
+    // While a batch is exporting, keep the last frame instead of rendering alongside it
+    if (paused) {
+      setLoading(false);
+      return;
+    }
     if (!activePhoto) {
       if (prevUrlRef.current) {
         URL.revokeObjectURL(prevUrlRef.current);
@@ -216,7 +223,7 @@ export function ExportPreviewCard({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [activePhoto, watermark, protection, includeWatermark]);
+  }, [activePhoto, watermark, protection, includeWatermark, paused]);
 
   const displayUrl =
     showOriginal && activePhoto ? activePhoto.src : (meta?.url ?? null);

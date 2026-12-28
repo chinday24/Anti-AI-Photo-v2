@@ -1,3 +1,6 @@
+import { createAutoController } from '../utils/autoConcurrency';
+import { perfSummary, resetPerf, timed } from '../utils/perfStats';
+import { readSystemInfo } from './systemInfo';
 import JSZip from 'jszip';
 import type { PhotoItem, ProtectionConfig, WatermarkConfig } from '../types/studio';
 import {
@@ -79,6 +82,8 @@ export interface LocalSaveResult {
   targetName: string;
   targetPath?: string;
   durationSec: number;
+  /** Average milliseconds per stage, for benchmarking. */
+  timings?: string;
   mode: 'overwrite' | 'copy_to_folder' | 'zip';
   /** Where the files went; pass it back to retry into the same folder. */
   target?: LocalSaveTarget;
@@ -487,7 +492,11 @@ export async function exportPhotosLocally(options: {
     }
   }
 
-  const workerCount = Math.max(1, Math.min(8, concurrency, photos.length || 1));
+  // concurrency 0 = Auto
+  const info = concurrency > 0 ? null : await readSystemInfo();
+  const auto = info ? createAutoController(info) : null;
+  const workerCount = Math.max(1, Math.min(auto ? auto.max : Math.min(16, concurrency), photos.length || 1));
+  resetPerf();
   const failedFiles: string[] = [];
   const failedIds: string[] = [];
   const skippedFiles: string[] = [];
@@ -565,7 +574,6 @@ export async function exportPhotosLocally(options: {
       const { blob, ext } = await exportPhotoBlob(photo, watermark, protection, {
         overrideFormat,
         skipWatermark,
-        fastFaces: true,
       }).catch(async (err) => {
         throw await diagnoseRenderError(photo.src, err);
       });
@@ -592,7 +600,7 @@ export async function exportPhotosLocally(options: {
         const relFolder = isOverwrite && meta ? meta.relativeFolder : subPath;
         const outName = isOverwrite && meta ? meta.name : fileName;
         const ab = await blob.arrayBuffer();
-        const res = await window.antiAiDesktop.writeLocalImage({
+        const res = await timed('write', () => window.antiAiDesktop!.writeLocalImage!({
           rootDir,
           relativeFolder: relFolder,
           fileName: outName,
@@ -601,7 +609,7 @@ export async function exportPhotosLocally(options: {
           // Photo added another way: write into the opened folder, same sub-folders.
           overwriteOnly: isOverwrite && Boolean(meta),
           noReplace,
-        });
+        }));
         if (res.ok) {
           const written = res.writtenPath?.split(/[\\/]/).pop();
           return { state: 'saved', path: inFolder(written || outName) };
@@ -680,9 +688,14 @@ export async function exportPhotosLocally(options: {
     }
   };
 
-  const worker = async () => {
+  const worker = async (slot: number) => {
     while (true) {
       if (abortSignal?.aborted) return;
+      if (auto && slot >= auto.limit) {
+        if (nextIndex >= photos.length) return;
+        await new Promise<void>((r) => window.setTimeout(r, 200));
+        continue;
+      }
       const idx = nextIndex++;
       if (idx >= photos.length) return;
 
@@ -724,6 +737,7 @@ export async function exportPhotosLocally(options: {
         }
       } finally {
         completed += 1;
+        if (auto) auto.photoDone(completed % 10 === 0 ? (await readSystemInfo()).freeRamGB : undefined);
         report(
           subPath
             ? `${subPath}/${photo.name}`
@@ -734,7 +748,7 @@ export async function exportPhotosLocally(options: {
   };
 
   try {
-    await Promise.all(Array.from({ length: workerCount }, () => worker()));
+    await Promise.all(Array.from({ length: workerCount }, (_, slot) => worker(slot)));
   } finally {
     dirPromiseCache.clear();
     if (tracker || photos.length >= 40) {
@@ -762,6 +776,7 @@ export async function exportPhotosLocally(options: {
     targetName,
     targetPath: electronTargetRoot ?? undefined,
     durationSec,
+    timings: perfSummary(),
     mode,
     target: { name: targetName, electronRoot: electronTargetRoot, browserRoot: browserTargetRoot },
   };
@@ -844,7 +859,6 @@ export async function exportPhotosToZip(options: {
             return await exportPhotoBlob(photo, watermark, protection, {
               overrideFormat,
               skipWatermark,
-              fastFaces: true,
             });
           } catch (err) {
             throw await diagnoseRenderError(photo.src, err);

@@ -9,6 +9,7 @@ const desktopApi = {
   resetZoom: () => ipcRenderer.invoke('desktop:zoom-reset'),
   toggleMaximize: () => ipcRenderer.invoke('desktop:toggle-maximize'),
   toggleFullscreen: () => ipcRenderer.invoke('desktop:toggle-fullscreen'),
+  getSystemInfo: () => ipcRenderer.invoke('desktop:get-system-info'),
   selectLocalFolder: () => ipcRenderer.invoke('desktop:select-local-folder'),
   scanLocalFolder: (rootDir) => ipcRenderer.invoke('desktop:scan-local-folder', rootDir),
   readLocalFile: (rootDir, relativePath) =>

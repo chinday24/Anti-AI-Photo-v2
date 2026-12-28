@@ -21,6 +21,7 @@ interface AntiAiDesktopBridge {
   resetZoom: () => Promise<number>;
   toggleMaximize: () => Promise<boolean>;
   toggleFullscreen: () => Promise<boolean>;
+  getSystemInfo?: () => Promise<{ threads: number; totalRamGB: number; freeRamGB: number }>;
   selectLocalFolder?: () => Promise<string | null>;
   scanLocalFolder?: (rootDir: string) => Promise<LocalScanResult | null>;
   readLocalFile?: (rootDir: string, relativePath: string) => Promise<Uint8Array | null>;

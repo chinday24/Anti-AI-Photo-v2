@@ -1,3 +1,5 @@
+import { availableLevels } from '../utils/autoConcurrency';
+import { readSystemInfo } from '../services/systemInfo';
 import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
@@ -172,6 +174,10 @@ export function LocalSaveView({
     return true;
   });
   const [confirmOverwriteOpen, setConfirmOverwriteOpen] = useState(false);
+  const [levels, setLevels] = useState<number[]>([2, 4, 6, 8]);
+  useEffect(() => {
+    void readSystemInfo().then((info) => setLevels(availableLevels(info)));
+  }, []);
   const [naming, setNaming] = useState<ExportNamingConfig>(() => {
     try {
       const raw = localStorage.getItem('antiai_export_naming_v1');
@@ -347,15 +353,6 @@ export function LocalSaveView({
 
   const rootDisplayName =
     sourceInfo.savedRootName || album.title || 'Thư mục gốc';
-
-  const activeConcurrencyOption =
-    uploadConcurrency >= 8
-      ? 8
-      : uploadConcurrency >= 6
-        ? 6
-        : uploadConcurrency >= 4
-          ? 4
-          : 2;
 
   return (
     <div className="flex-1 overflow-y-auto studio-scroll bg-[#0B0B0C]">
@@ -883,6 +880,7 @@ export function LocalSaveView({
               protection={protection}
               includeWatermark={includeWatermark}
               preferredPhotoId={preferredPreviewPhotoId}
+              paused={isBusy}
               title="Xem trước ảnh xuất về máy"
             />
             <div className="rounded-xl bg-[#141416] border border-[#E5A93B]/45 p-5 sm:p-6 space-y-5">
@@ -948,23 +946,18 @@ export function LocalSaveView({
                 <div className="flex items-center justify-between text-xs">
                   <span className="text-[#A1A1AA]">Tốc độ xử lý song song</span>
                   <span className="font-mono text-[#E5A93B] font-medium tabular-nums">
-                    {activeConcurrencyOption} luồng
+                    {uploadConcurrency === 0 ? 'Auto' : `${uploadConcurrency} luồng`}
                   </span>
                 </div>
-                <div className="grid grid-cols-4 gap-1.5">
-                  {[
-                    { value: 2, label: '2' },
-                    { value: 4, label: '4' },
-                    { value: 6, label: '6' },
-                    { value: 8, label: '8' },
-                  ].map((opt) => (
+                <div className="grid grid-cols-4 sm:grid-cols-7 gap-1.5">
+                  {[0, ...levels].map((value) => ({ value, label: value === 0 ? 'Auto' : String(value) })).map((opt) => (
                     <button
                       key={opt.value}
                       type="button"
                       disabled={isBusy}
                       onClick={() => onChangeUploadConcurrency(opt.value)}
                       className={`py-2 rounded-lg text-xs font-mono font-semibold border transition-colors cursor-pointer disabled:opacity-50 ${
-                        activeConcurrencyOption === opt.value
+                        uploadConcurrency === opt.value
                           ? 'bg-[#E5A93B]/20 border-[#E5A93B]/70 text-[#F5E6C4]'
                           : 'bg-[#0D0D10] border-white/[0.08] text-[#A1A1AA] hover:text-[#F4F3EF] hover:border-white/[0.16]'
                       }`}
@@ -974,7 +967,7 @@ export function LocalSaveView({
                   ))}
                 </div>
                 <p className="text-[11px] text-[#71717A]">
-                  Máy yếu chọn 2–4 luồng · Chạy 500–1.200 ảnh trên SSD khuyên dùng 6–8 luồng.
+                  Auto tự đo tốc độ và RAM để chọn số tác vụ. Ổ HDD nên chọn 2–4.
                 </p>
               </div>
 
@@ -1126,7 +1119,11 @@ export function LocalSaveView({
               <ExportResultPanel
                 job={exportJob}
                 disabled={isBusy}
-                detail={lastResult ? formatDurationVi(lastResult.durationSec) : undefined}
+                detail={
+                  lastResult
+                    ? [formatDurationVi(lastResult.durationSec), lastResult.timings].filter(Boolean).join(' — TB mỗi ảnh: ')
+                    : undefined
+                }
                 onRetry={onRetryFailed}
                 onDismiss={onDismissResult}
                 actions={
@@ -1169,6 +1166,13 @@ export function LocalSaveView({
                     {summary.branchCount} nhánh thư mục
                   </strong>{' '}
                   bằng bản đã gắn Watermark. Không tạo thêm thư mục hay file phụ.
+                </p>
+                <p className="text-xs text-[#F4F3EF] break-all">
+                  Thư mục đích: <strong>{rootDisplayName}</strong>
+                </p>
+                <p className="text-xs font-semibold text-[#F87171]">
+                  Ảnh gốc sẽ bị thay thế vĩnh viễn
+                  {protection.resizeEnabled !== false ? ` và đổi kích thước (${formatResizeSummary(protection)})` : ''}.
                 </p>
               </div>
             </div>

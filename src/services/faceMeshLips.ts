@@ -18,11 +18,12 @@ const OUTER_LIP = [61, 146, 91, 181, 84, 17, 314, 405, 321, 375, 291, 409, 270, 
 const INNER_LIP = [78, 95, 88, 178, 87, 14, 317, 402, 318, 324, 308, 415, 310, 311, 312, 13, 82, 81, 80, 191];
 
 let landmarkerPromise: Promise<FaceLandmarker | null> | null = null;
+let verifierPromise: Promise<FaceLandmarker | null> | null = null;
+let meshInput: [HTMLCanvasElement, CanvasRenderingContext2D] | null = null;
 const maskCache = new Map<string, Array<LipMask | null>>();
 
-function loadLandmarker(): Promise<FaceLandmarker | null> {
-  if (landmarkerPromise) return landmarkerPromise;
-  landmarkerPromise = (async () => {
+function createLandmarker(minConfidence: number): Promise<FaceLandmarker | null> {
+  return (async () => {
     try {
       const vision = await FilesetResolver.forVisionTasks(WASM_BASE_PATH);
       const create = (delegate: 'GPU' | 'CPU') =>
@@ -30,17 +31,33 @@ function loadLandmarker(): Promise<FaceLandmarker | null> {
           baseOptions: { modelAssetPath: MODEL_ASSET_PATH, delegate },
           runningMode: 'IMAGE',
           numFaces: 1,
-          minFaceDetectionConfidence: 0.3,
-          minFacePresenceConfidence: 0.3,
+          minFaceDetectionConfidence: minConfidence,
+          minFacePresenceConfidence: minConfidence,
         });
       return await create('GPU').catch(() => create('CPU'));
     } catch (err) {
-      console.warn('Face Mesh unavailable, using colour-based lip mask:', err);
-      landmarkerPromise = null;
+      console.warn('Face Mesh unavailable:', err);
       return null;
     }
   })();
+}
+
+/** Lenient: used for lips / features on faces that are already confirmed. */
+function loadLandmarker(): Promise<FaceLandmarker | null> {
+  landmarkerPromise ??= createLandmarker(0.3).then((l) => {
+    if (!l) landmarkerPromise = null;
+    return l;
+  });
   return landmarkerPromise;
+}
+
+/** Stricter: used to decide whether a detector candidate is a face at all. */
+function loadVerifier(): Promise<FaceLandmarker | null> {
+  verifierPromise ??= createLandmarker(0.5).then((l) => {
+    if (!l) verifierPromise = null;
+    return l;
+  });
+  return verifierPromise;
 }
 
 function newCanvas(size: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
@@ -56,10 +73,11 @@ function meshCrop(
   source: CanvasImageSource,
   srcW: number,
   srcH: number,
-  face: DetectedFaceZone
+  face: DetectedFaceZone,
+  zoomOut = 1
 ) {
   // Square crop around the face, so small faces in big photos still get enough pixels
-  const side = Math.max(64, 2 * Math.max(face.rx * srcW, face.ry * srcH) * 1.25);
+  const side = Math.max(64, 2 * Math.max(face.rx * srcW, face.ry * srcH) * 1.25 * zoomOut);
   const left = face.x * srcW - side / 2;
   const top = face.y * srcH - side / 2;
   const ix0 = Math.max(0, left);
@@ -69,15 +87,15 @@ function meshCrop(
   if (ix1 - ix0 < 8 || iy1 - iy0 < 8) return null;
   const k = INPUT_SIZE / side;
 
-  const [input, inputCtx] = newCanvas(INPUT_SIZE);
+  meshInput ??= newCanvas(INPUT_SIZE);
+  const [input, inputCtx] = meshInput;
+  inputCtx.clearRect(0, 0, INPUT_SIZE, INPUT_SIZE);
   inputCtx.drawImage(
     source,
     ix0, iy0, ix1 - ix0, iy1 - iy0,
     (ix0 - left) * k, (iy0 - top) * k, (ix1 - ix0) * k, (iy1 - iy0) * k
   );
   const points = landmarker.detect(input).faceLandmarks?.[0];
-  input.width = 0;
-  input.height = 0;
   if (!points) return null;
   return { points, left, top, side };
 }
@@ -91,13 +109,14 @@ export async function meshCandidates(
   source: CanvasImageSource,
   srcW: number,
   srcH: number,
-  faces: DetectedFaceZone[]
+  faces: DetectedFaceZone[],
+  zoomOut = 1
 ): Promise<Array<{ x: number; y: number }[] | null> | null> {
-  const landmarker = await loadLandmarker();
+  const landmarker = await loadVerifier();
   if (!landmarker) return null;
   return faces.map((face) => {
     try {
-      const hit = meshCrop(landmarker, source, srcW, srcH, face);
+      const hit = meshCrop(landmarker, source, srcW, srcH, face, zoomOut);
       return hit
         ? hit.points.map((p) => ({ x: hit.left + p.x * hit.side, y: hit.top + p.y * hit.side }))
         : null;

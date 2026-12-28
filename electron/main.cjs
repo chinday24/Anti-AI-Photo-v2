@@ -491,6 +491,15 @@ ipcMain.handle('desktop:toggle-fullscreen', () => {
   return next;
 });
 
+ipcMain.handle('desktop:get-system-info', () => {
+  const os = require('os');
+  return {
+    threads: os.cpus().length,
+    totalRamGB: os.totalmem() / 1024 ** 3,
+    freeRamGB: os.freemem() / 1024 ** 3,
+  };
+});
+
 ipcMain.handle('desktop:select-local-folder', async () => {
   const result = await dialog.showOpenDialog(mainWindow || undefined, {
     properties: ['openDirectory', 'createDirectory'],
@@ -610,6 +619,11 @@ ipcMain.handle('desktop:write-local-image', async (_event, payload) => {
     const buffer = Buffer.from(bytes);
     tmpPath = `${target}.antiai_tmp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     await fs.promises.writeFile(tmpPath, buffer);
+    // Never replace the original with an empty or truncated file
+    const written = await fs.promises.stat(tmpPath);
+    if (buffer.length === 0 || written.size !== buffer.length) {
+      throw new Error('File tạm ghi chưa đầy đủ, ảnh gốc được giữ nguyên.');
+    }
     let lastRenameErr = null;
     for (let attempt = 0; attempt < 4; attempt += 1) {
       try {

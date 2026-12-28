@@ -11,6 +11,8 @@ import {
   detectFacesFromDrawable,
   expandAndFilterFaceZones,
 } from '../services/faceDetector';
+import { applyAntiAiToCanvas } from '../services/antiAiPool';
+import { timed } from './perfStats';
 import { attachLipMasks } from '../services/faceMeshLips';
 import { getPersonMask } from '../services/personSegmenter';
 import { editHasAiStrokes, ensureAiPatch } from '../services/lamaInpainter';
@@ -74,7 +76,41 @@ function releaseExportCanvas(canvas: HTMLCanvasElement): void {
   }
 }
 
+// Bounded by pixels: about 160 MB, enough for portrait + landscape output sizes
+const STAMP_CACHE_MAX_PIXELS = 40_000_000;
+const stampCache = new Map<string, HTMLCanvasElement>();
+
+function getStampLayer(
+  key: string,
+  width: number,
+  height: number,
+  cacheable: boolean,
+  paint: (ctx: CanvasRenderingContext2D) => void
+): HTMLCanvasElement {
+  const hit = stampCache.get(key);
+  if (hit) {
+    stampCache.delete(key);
+    stampCache.set(key, hit);
+    return hit;
+  }
+  const layer = document.createElement('canvas');
+  layer.width = width;
+  layer.height = height;
+  paint(layer.getContext('2d')!);
+  if (cacheable && width * height <= STAMP_CACHE_MAX_PIXELS) {
+    stampCache.set(key, layer);
+    let total = [...stampCache.values()].reduce((sum, c) => sum + c.width * c.height, 0);
+    for (const [oldKey, c] of stampCache) {
+      if (total <= STAMP_CACHE_MAX_PIXELS) break;
+      stampCache.delete(oldKey);
+      total -= c.width * c.height;
+    }
+  }
+  return layer;
+}
+
 export function clearImageCaches(): void {
+  stampCache.clear();
   staticImageCache.clear();
   microDotPatternCache.clear();
   while (exportCanvasPool.length > 0) {
@@ -119,14 +155,11 @@ export function loadImage(src: string): Promise<HTMLImageElement> {
   });
 }
 
-async function loadDrawableImage(
-  src: string,
-  targetFn: (natW: number, natH: number) => {
-    width: number;
-    height: number;
-    crop: boolean;
-  }
-): Promise<{
+/**
+ * Decode the photo exactly once, at its full size. The single resize happens later,
+ * computed from these original dimensions (resizing here as well applied it twice).
+ */
+async function loadDrawableImage(src: string): Promise<{
   source: HTMLImageElement | ImageBitmap;
   width: number;
   height: number;
@@ -136,34 +169,12 @@ async function loadDrawableImage(
     try {
       const res = await fetch(src);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const rawBlob = await res.blob();
-      const firstBitmap = await createImageBitmap(rawBlob);
-      const natW = firstBitmap.width;
-      const natH = firstBitmap.height;
-      const target = targetFn(natW, natH);
-      if (
-        !target.crop &&
-        target.width < natW &&
-        target.height < natH
-      ) {
-        firstBitmap.close();
-        const scaled = await createImageBitmap(rawBlob, {
-          resizeWidth: target.width,
-          resizeHeight: target.height,
-          resizeQuality: 'medium',
-        });
-        return {
-          source: scaled,
-          width: scaled.width,
-          height: scaled.height,
-          close: () => scaled.close(),
-        };
-      }
+      const bitmap = await createImageBitmap(await res.blob());
       return {
-        source: firstBitmap,
-        width: natW,
-        height: natH,
-        close: () => firstBitmap.close(),
+        source: bitmap,
+        width: bitmap.width,
+        height: bitmap.height,
+        close: () => bitmap.close(),
       };
     } catch {
       // Fall back to standard Image element
@@ -386,8 +397,6 @@ export interface RenderOptions {
   skipWatermark?: boolean; // used for Before side of comparison slider
   detectedFaces?: DetectedFaceZone[]; // optional pre-detected raw face zones
   photoEdit?: PhotoEditConfig; // non-destructive crop/color/retouch recipe
-  /** Batch export: single-pass face detection (no extra tiles / rotations / Face Mesh). */
-  fastFaces?: boolean;
 }
 
 /**
@@ -428,11 +437,7 @@ export async function renderProtectedCanvas(
   detectedFaces?: DetectedFaceZone[];
 }> {
   const hasEdit = Boolean(options.photoEdit && hasActivePhotoEdit(options.photoEdit));
-  const rawDrawable = await loadDrawableImage(photoSrc, (natW, natH) =>
-    hasEdit
-      ? { width: natW, height: natH, crop: false }
-      : computeResizeDimensions(natW, natH, options.protection, options.targetMaxEdge)
-  );
+  const rawDrawable = await timed('decode', () => loadDrawableImage(photoSrc));
   let editedCanvas: HTMLCanvasElement | null = null;
   try {
     let baseSource: CanvasImageSource = rawDrawable.source;
@@ -452,8 +457,7 @@ export async function renderProtectedCanvas(
           photoSrc,
           rawDrawable.source,
           rawDrawable.width,
-          rawDrawable.height,
-          { fast: options.fastFaces }
+          rawDrawable.height
         ).catch(() => undefined);
       }
       // Face Mesh lip mask (cached; silently skipped if the model is unavailable)
@@ -615,12 +619,10 @@ export async function renderProtectedCanvas(
           : photoSrc;
       const rawFaces =
         options.detectedFaces ??
-        (await detectFacesFromDrawable(
-          faceKey,
-          drawable.source,
-          drawable.width,
-          drawable.height,
-          { boostGroup: (options.watermark.avoidFaceMaxPeople ?? 2) > 2, fast: options.fastFaces }
+        (await timed('faces', () =>
+          detectFacesFromDrawable(faceKey, drawable.source, drawable.width, drawable.height, {
+            boostGroup: (options.watermark.avoidFaceMaxPeople ?? 2) > 2,
+          })
         ));
       const mapped: DetectedFaceZone[] = cropRect
         ? rawFaces
@@ -707,49 +709,13 @@ export async function renderProtectedCanvas(
     // 0. Fast Anti-AI adversarial RGB micro-perturbation (no per-pixel div/mod!)
     if (needsPixelRead) {
       try {
-        const imageData = ctx.getImageData(borderPad, borderPad, imgW, imgH);
-        const data = imageData.data;
-        const amp = Math.max(1, Math.min(24, prot.antiAiNoiseIntensity));
-        const scaleR = amp * (isExtremeAntiAi ? 1.65 : 1.45) * (1 / 255);
-        const waveBias = amp * (isExtremeAntiAi ? 0.34 : 0.25);
-        const chromaBias = isExtremeAntiAi ? amp * 0.22 : 0;
-        let seed = 2166136261;
-        for (let i = 0; i < options.photoCode.length; i++) {
-          seed ^= options.photoCode.charCodeAt(i);
-          seed = Math.imul(seed, 16777619);
-        }
-        if (seed === 0) seed = 2463534242;
-
-        let idx = 0;
-        for (let y = 0; y < imgH; y++) {
-          const yMod = y & 3;
-          const yMod8 = y & 7;
-          const yParity = (y & 1) === 0 ? chromaBias : -chromaBias;
-          for (let x = 0; x < imgW; x++, idx += 4) {
-            seed ^= seed << 13;
-            seed ^= seed >>> 17;
-            seed ^= seed << 5;
-            const n = ((seed & 255) - 127.5) * scaleR;
-            const wave = ((x + yMod) & 3) === 0 ? waveBias : -waveBias;
-
-            let r = data[idx] + n + wave;
-            let g = data[idx + 1] - n * (isExtremeAntiAi ? 0.78 : 0.6);
-            let b = data[idx + 2] + n * 0.85 - wave;
-
-            if (isExtremeAntiAi) {
-              const counterWave = ((x - yMod8) & 7) < 2 ? chromaBias : -chromaBias * 0.5;
-              const edgeShift = ((x & 1) === 0 ? yParity : -yParity) * 0.65;
-              r += counterWave + edgeShift;
-              g -= counterWave * 0.55;
-              b -= counterWave - edgeShift;
-            }
-
-            data[idx] = r < 0 ? 0 : r > 255 ? 255 : r;
-            data[idx + 1] = g < 0 ? 0 : g > 255 ? 255 : g;
-            data[idx + 2] = b < 0 ? 0 : b > 255 ? 255 : b;
-          }
-        }
-        ctx.putImageData(imageData, borderPad, borderPad);
+        await timed('antiAi', () =>
+          applyAntiAiToCanvas(ctx, borderPad, borderPad, imgW, imgH, {
+            intensity: prot.antiAiNoiseIntensity,
+            extreme: isExtremeAntiAi,
+            photoCode: options.photoCode,
+          })
+        );
       } catch {
         // Ignore if canvas is tainted by cross-origin image
       }
@@ -1130,6 +1096,15 @@ export async function renderProtectedCanvas(
     }
   };
 
+  // The text/logo layer depends only on the settings and the output size (never on the
+  // photo name or code), so one rendering serves the whole batch.
+  const stampLayer = () => {
+    const key = JSON.stringify([imgW, imgH, wm, trackingLine, isExtremeAntiAi, prot.antiAiDualPolarity, showLogo]);
+    // Do not keep a layer drawn before the chosen web font finished loading
+    const cacheable = document.fonts.status === 'loaded' && document.fonts.check(mainFont);
+    return getStampLayer(key, imgW, imgH, cacheable, (layerCtx) => drawStampsOnto(layerCtx, 0, 0));
+  };
+
   if (wm.avoidFaceEnabled && (showText || showLogo)) {
     const manualZone: DetectedFaceZone = {
       x: Math.max(0, Math.min(1, wm.avoidFaceX ?? 0.5)),
@@ -1153,7 +1128,7 @@ export async function renderProtectedCanvas(
         const oCtx = overlayCanvas.getContext('2d');
         if (oCtx) {
           oCtx.clearRect(0, 0, imgW, imgH);
-          drawStampsOnto(oCtx, 0, 0);
+          oCtx.drawImage(stampLayer(), 0, 0);
 
           const userStrength = Math.max(0.2, Math.min(1, wm.avoidFaceClearStrength ?? 0.96));
           // Core is cleared (almost) fully so no faint watermark remains on the face itself
@@ -1167,11 +1142,13 @@ export async function renderProtectedCanvas(
           // Smooth tilted elliptical cutout for EVERY detected face (up to 12 people)
           oCtx.globalCompositeOperation = 'destination-out';
           for (const zone of zonesToMask) {
+            // Detected zones already hug the face; the manual one keeps its old margin
+            const margin = zone === manualZone ? 1.2 : 1.08;
             const cx = Math.max(0, Math.min(1, zone.x)) * imgW;
             const cy = Math.max(0, Math.min(1, zone.y)) * imgH;
-            // Extra 10% so the cutout fully covers the face edge, hairline and chin
-            const rx = Math.max(12, Math.max(0.04, Math.min(0.48, zone.rx)) * imgW * 1.2);
-            const ry = Math.max(12, Math.max(0.04, Math.min(0.48, zone.ry)) * imgH * 1.2);
+            // Small extra margin so the cutout covers the face edge, hairline and chin
+            const rx = Math.max(12, Math.max(0.04, Math.min(0.48, zone.rx)) * imgW * margin);
+            const ry = Math.max(12, Math.max(0.04, Math.min(0.48, zone.ry)) * imgH * margin);
 
             oCtx.save();
             oCtx.translate(cx, cy);
@@ -1201,10 +1178,10 @@ export async function renderProtectedCanvas(
         releaseExportCanvas(overlayCanvas);
       }
     } else {
-      drawStampsOnto(ctx, borderPad, borderPad);
+      ctx.drawImage(stampLayer(), borderPad, borderPad);
     }
-  } else {
-    drawStampsOnto(ctx, borderPad, borderPad);
+  } else if (showText || showLogo) {
+    ctx.drawImage(stampLayer(), borderPad, borderPad);
   }
 
   // 2. Subtle inner copyright line in the bottom-left corner (when proof border is off)
@@ -1321,18 +1298,17 @@ export async function exportPhotoBlob(
   photo: PhotoItem,
   watermark: WatermarkConfig,
   protection: ProtectionConfig,
-  options?: { overrideFormat?: ExportFormat; skipWatermark?: boolean; fastFaces?: boolean }
+  options?: { overrideFormat?: ExportFormat; skipWatermark?: boolean }
 ): Promise<{ blob: Blob; width: number; height: number; ext: string }> {
   const canvas = acquireExportCanvas();
   try {
-    const { width, height } = await renderProtectedCanvas(canvas, photo.src, {
+    const { width, height } = await timed('render', () => renderProtectedCanvas(canvas, photo.src, {
       watermark,
       protection,
       photoCode: getOriginalPhotoCode(photo.name, photo.code),
       photoEdit: photo.edit,
       skipWatermark: options?.skipWatermark,
-      fastFaces: options?.fastFaces,
-    });
+    }));
 
     const format: ExportFormat = options?.overrideFormat ?? protection.format;
     const quality =
@@ -1342,7 +1318,7 @@ export async function exportPhotoBlob(
           ? 0.95
           : protection.quality;
 
-    const blob = await new Promise<Blob>((resolve, reject) => {
+    const blob = await timed('encode', () => new Promise<Blob>((resolve, reject) => {
       canvas.toBlob(
         (b) => {
           if (b) resolve(b);
@@ -1351,7 +1327,7 @@ export async function exportPhotoBlob(
         format,
         quality
       );
-    });
+    }));
 
     const ext =
       format === 'image/webp' ? 'webp' : format === 'image/png' ? 'png' : 'jpg';
