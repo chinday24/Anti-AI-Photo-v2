@@ -40,7 +40,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: build-${{ github.run_number }}
-          name: "Anti AI Photo — bản ${{ github.run_number }}"
+          name: "Anti AI Photo ${{ github.run_number }}"
           target_commitish: ${{ github.sha }}
           files: release/*.exe
 
@@ -58,6 +58,6 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
-          name: Anti-AI-Photo-WindowsV3.0
+          name: Anti-AI-Photo-Windows
           path: release/*.exe
           retention-days: 1
