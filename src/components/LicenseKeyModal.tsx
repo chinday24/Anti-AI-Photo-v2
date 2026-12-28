@@ -236,7 +236,7 @@ export function LicenseKeyModal({
               </div>
 
               <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-[11px] text-[#A1A1AA]">
-                <div className="min-w-0">
+                <div className="min-w-0 break-words">
                   Gói: <span className="font-medium text-[#F4F3EF]">{activeLicense.packageName || (activeLicense.isLifetime ? 'Vĩnh viễn' : 'Gói theo giờ')}</span>
                 </div>
                 {activeLicense.label && (
