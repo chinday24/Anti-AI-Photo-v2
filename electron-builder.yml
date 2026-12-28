@@ -24,9 +24,8 @@ win:
       arch:
         - x64
   requestedExecutionLevel: asInvoker
-  artifactName: Anti-AI-Photo-${version}-${arch}.${ext}
 nsis:
-  artifactName: Anti-AI-Photo-${version}-${arch}-nsis.${ext}
+  artifactName: Anti-AI-Photo-${version}-Setup.${ext}
   oneClick: false
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
@@ -35,4 +34,4 @@ nsis:
   perMachine: false
   deleteAppDataOnUninstall: false
 portable:
-  artifactName: Anti-AI-Photo-Portable-${version}-${arch}.${ext}
+  artifactName: Anti-AI-Photo-${version}-Portable.${ext}

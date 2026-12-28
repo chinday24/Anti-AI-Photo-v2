@@ -270,7 +270,7 @@ function createWindow() {
     fullscreenable: true,
     frame: true,
     backgroundColor: '#0B0B0C',
-    title: 'Anti AI Photo — Watermark, Resize & Bảo vệ bản quyền (© Chinh)',
+    title: 'Anti AI Photo',
     autoHideMenuBar: true,
     show: false,
     webPreferences: {
