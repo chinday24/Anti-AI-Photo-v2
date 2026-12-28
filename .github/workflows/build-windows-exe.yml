@@ -3,6 +3,8 @@ name: Build Windows EXE
 on:
   push:
     branches: [ main, master ]
+    tags:
+      - 'v*'
   workflow_dispatch:
 
 permissions:
@@ -40,6 +42,16 @@ jobs:
           tag_name: build-${{ github.run_number }}
           name: "Anti AI Photo — bản ${{ github.run_number }}"
           target_commitish: ${{ github.sha }}
+          files: release/*.exe
+
+      - name: Tạo Release theo Git Tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: "Anti AI Photo ${{ github.ref_name }}"
+          generate_release_notes: true
+          fail_on_unmatched_files: true
           files: release/*.exe
 
       - name: Tải file EXE lên mục kết quả
