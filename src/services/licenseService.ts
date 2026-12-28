@@ -62,6 +62,7 @@ export type LicenseHealth =
 export interface LicenseRecord {
   key: string;
   label: string;
+  packageName: string;
   status: LicenseStatus;
   isLifetime: boolean;
   expiresAtMs: number | null;
@@ -108,6 +109,8 @@ export interface CachedTrialState {
 export interface CachedLicenseState {
   key: string;
   label: string;
+  packageName: string;
+  durationDays: number;
   status: LicenseStatus;
   isLifetime: boolean;
   expiresAtMs: number | null;
@@ -195,6 +198,12 @@ function mapDocToLicense(data: Record<string, unknown>, id: string): LicenseReco
   return {
     key: typeof data.key === 'string' ? data.key : id,
     label: typeof data.label === 'string' ? data.label : '',
+    packageName:
+      typeof data.packageName === 'string' && data.packageName.trim()
+        ? data.packageName.trim()
+        : Boolean(data.isLifetime)
+          ? 'Vĩnh viễn'
+          : 'Gói theo giờ',
     status: data.status === 'revoked' ? 'revoked' : 'active',
     isLifetime: Boolean(data.isLifetime),
     expiresAtMs: toMillis(data.expiresAt),
@@ -347,6 +356,16 @@ export function getCachedLicense(): CachedLicenseState | null {
     return {
       key: normalizeLicenseKeyInput(parsed.key),
       label: typeof parsed.label === 'string' ? parsed.label : '',
+      packageName:
+        typeof parsed.packageName === 'string' && parsed.packageName.trim()
+          ? parsed.packageName.trim()
+          : Boolean(parsed.isLifetime)
+            ? 'Vĩnh viễn'
+            : 'Gói theo giờ',
+      durationDays:
+        typeof parsed.durationDays === 'number' && Number.isFinite(parsed.durationDays)
+          ? Math.max(0, Math.round(parsed.durationDays))
+          : 0,
       status: parsed.status === 'revoked' ? 'revoked' : 'active',
       isLifetime: Boolean(parsed.isLifetime),
       expiresAtMs:
@@ -613,6 +632,8 @@ export async function activateLicenseKey(
     const cached: CachedLicenseState = {
       key: record.key,
       label: record.label,
+      packageName: record.packageName,
+      durationDays: record.durationDays,
       status: record.status,
       isLifetime: record.isLifetime,
       expiresAtMs: record.expiresAtMs,
@@ -703,6 +724,8 @@ export function subscribeToLicenseKey(
       const cached: CachedLicenseState = {
         key: record.key,
         label: record.label,
+        packageName: record.packageName,
+        durationDays: record.durationDays,
         status: record.status,
         isLifetime: record.isLifetime,
         expiresAtMs: record.expiresAtMs,
