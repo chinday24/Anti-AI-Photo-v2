@@ -3,6 +3,8 @@ chcp 65001 >nul
 set CSC_IDENTITY_AUTO_DISCOVERY=false
 echo ============================================
 echo   Dong goi Anti AI Photo thanh Windows (.exe)
+echo   Ten bo cai: Anti-AI-Photo-4.0.0-Setup.exe
+echo   Ten ban portable: Anti-AI-Photo-4.0.0-Portable.exe
 echo   Ban quyen phan mem: Chinh
 echo ============================================
 echo.
@@ -54,8 +56,8 @@ echo.
 echo ============================================
 echo   HOAN TAT! File .exe nam trong thu muc:
 echo   %cd%\release
-echo   - Anti-AI-Photo-1.0.0-x64-nsis.exe (Bo cai)
-echo   - Anti-AI-Photo-Portable-1.0.0-x64.exe (Chay ngay)
+echo   - Anti-AI-Photo-4.0.0-Setup.exe
+echo   - Anti-AI-Photo-4.0.0-Portable.exe
 echo ============================================
 explorer "%cd%\release"
 pause
