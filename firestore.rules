@@ -103,6 +103,7 @@ service cloud.firestore {
       return data.keys().hasAll([
           'key',
           'label',
+          'packageName',
           'status',
           'isLifetime',
           'expiresAt',
@@ -118,6 +119,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'key',
           'label',
+          'packageName',
           'status',
           'isLifetime',
           'expiresAt',
@@ -135,6 +137,7 @@ service cloud.firestore {
         && data.key == keyId
         && data.label is string
         && data.label.size() <= 120
+        && (!data.keys().hasAny(['packageName']) || (data.packageName is string && data.packageName.size() <= 120))
         && data.status is string
         && data.status in ['active', 'revoked']
         && data.isLifetime is bool
